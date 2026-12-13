@@ -1,0 +1,18 @@
+[project]
+name = "huefy"
+version = "0.1.0"
+description = "Фонетическая редупликация русских слов: SFT + LoRA -> GGUF"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "transformers",
+    "peft",
+    "trl",
+    "datasets",
+    "huggingface_hub",
+    "pymorphy3",
+    "unsloth",
+]
+
+[tool.setuptools]
+py-modules = ["make_dataset", "train"]

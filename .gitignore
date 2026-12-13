@@ -1,0 +1,8 @@
+huefy.dataset/
+huefy.model/
+.venv/
+__pycache__/
+*.pyc
+outputs/
+wandb/
+.env
