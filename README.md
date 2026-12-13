@@ -9,7 +9,7 @@
     <img src="https://shields.io/badge/Format-GGUF%20(q4__k__m)-8B5CF6?style=flat-square" alt="GGUF" />
   </p>
   <p>
-    <a href="https://huggingface.co/loktionov129/huefy.mode">
+    <a href="https://huggingface.co/loktionov129/huefy.model">
       <img src="https://shields.io/badge/🤗_Model-loktionov129%2Fhuefy.model-F59E0B?style=flat-square" alt="HF Model" />
     </a>
     <a href="https://huggingface.co/datasets/loktionov129/huefy.dataset">
