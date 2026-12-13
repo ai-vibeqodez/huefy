@@ -1,0 +1,19 @@
+services:
+  huefy:
+    build: .
+    volumes:
+      - ./huefy.dataset:/app/huefy.dataset
+      - ./huefy.model:/app/huefy.model
+      - ./outputs:/app/outputs
+      - hf_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: bash -c "python make_dataset.py && python train.py"
+
+volumes:
+  hf_cache:

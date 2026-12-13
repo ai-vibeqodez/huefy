@@ -1,0 +1,7 @@
+.git
+.venv
+huefy.dataset
+huefy.model
+outputs
+__pycache__
+huefy.egg-info
