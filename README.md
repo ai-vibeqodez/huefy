@@ -8,11 +8,23 @@
     <img src="https://shields.io/badge/Fine--tuning-SFT%20%2B%20LoRA-EC4899?style=flat-square" alt="SFT + LoRA" />
     <img src="https://shields.io/badge/Format-GGUF%20(q4__k__m)-8B5CF6?style=flat-square" alt="GGUF" />
   </p>
+  <p>
+    <a href="https://huggingface.co">
+      <img src="https://shields.io/badge/🤗_Model-loktionov129%2Fhuefy.model-F59E0B?style=flat-square" alt="HF Model" />
+    </a>
+    <a href="https://huggingface.co">
+      <img src="https://shields.io/badge/🤗_Dataset-loktionov129%2Fhuefy.dataset-EC4899?style=flat-square
+" alt="HF Dataset" />
+    </a>
+  </p>
 </div>
 
 ---
 
 > Учебно-исследовательский пет-проект: генерация синтетического датасета, дообучение LLM через **SFT + LoRA** на выделение смыслового ядра из фраз, экспорт в **GGUF (`q4_k_m`)** и Telegram-бот, который отвечает через `llama-server`.
+
+- **Готовая модель (GGUF):** [huggingface.co/loktionov129/huefy.model](https://huggingface.co/loktionov129/huefy.model)
+- **Обучающий датасет (1.5k строк):** [huggingface.co/datasets/loktionov129/huefy.dataset](https://huggingface.co/datasets/loktionov129/huefy.dataset)
 
 ## Правила преобразования
 
