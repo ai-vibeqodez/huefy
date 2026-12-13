@@ -13,7 +13,7 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    command: bash -c "python make_dataset.py && python train.py"
+    command: bash -c "huefy dataset && huefy train"
 
 volumes:
   hf_cache:

@@ -13,11 +13,41 @@
 
 Примеры: `пицца` → `хуицца`, `молоко` → `хуёлоко`, `компьютер` → `хуёмпьютер`, `вкусная горячая пицца` → `хуицца`.
 
-## Запуск
+## Структура проекта
+
+```
+src/huefy/
+├── __init__.py    # реэкспорт huefy, __version__
+├── config.py      # DatasetConfig, TrainConfig (frozen dataclasses)
+├── lexicon.py     # словари NOUNS, VERBS, ADJECTIVES, ADVERBS
+├── phonetics.py   # функция huefy()
+├── dataset.py     # PhraseGenerator, generate_dataset()
+├── trainer.py     # prepare_dataset, export_gguf, run_training
+└── cli.py         # argparse CLI: huefy dataset / huefy train
+tests/
+└── test_phonetics.py
+```
+
+## Установка и запуск
+
+Требуется Python 3.12+.
 
 ```bash
-python make_dataset.py   # сгенерировать датасет в huefy.dataset/train.jsonl
-python train.py          # обучить LoRA и сохранить huefy.model/huefy.q4_k_m.gguf
+pip install -e ".[dev]"
+
+huefy dataset   # сгенерировать датасет в huefy.dataset/train.jsonl
+huefy train     # обучить LoRA и сохранить huefy.model/huefy.q4_k_m.gguf
+```
+
+Подкоманда `huefy dataset` поддерживает флаги `-o/--output`, `-n/--samples-per-task`, `--seed`;
+`huefy train` — `--data`, `--output-dir`, `--base-model`, `--epochs`, `--seed`.
+Смотрите `huefy <команда> --help`.
+
+### Тесты и линтеры
+
+```bash
+ruff check src tests
+pytest
 ```
 
 ### Запуск в Docker (NVIDIA GPU)
@@ -28,4 +58,4 @@ python train.py          # обучить LoRA и сохранить huefy.model
 docker compose up --build
 ```
 
-Контейнер последовательно выполнит `make_dataset.py` и `train.py`. Результаты сохраняются на хост: `huefy.dataset/`, `huefy.model/`, `outputs/`; кэш моделей Hugging Face хранится в томе `hf_cache`.
+Контейнер последовательно выполнит `huefy dataset` и `huefy train`. Результаты сохраняются на хост: `huefy.dataset/`, `huefy.model/`, `outputs/`; кэш моделей Hugging Face хранится в томе `hf_cache`.

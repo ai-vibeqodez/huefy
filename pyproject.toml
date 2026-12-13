@@ -2,7 +2,7 @@
 name = "huefy"
 version = "0.1.0"
 description = "Фонетическая редупликация русских слов: SFT + LoRA -> GGUF"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
     "torch",
     "transformers",
@@ -14,5 +14,35 @@ dependencies = [
     "unsloth",
 ]
 
-[tool.setuptools]
-py-modules = ["make_dataset", "train"]
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+    "mypy",
+]
+
+[project.scripts]
+huefy = "huefy.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# TypeAlias-аннотации используются намеренно (требование спецификации).
+ignore = ["UP040"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["huefy"]
+mypy_path = "src"
+ignore_missing_imports = true

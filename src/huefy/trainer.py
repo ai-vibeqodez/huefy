@@ -1,0 +1,125 @@
+"""SFT + LoRA обучение и экспорт модели в GGUF.
+
+Тяжёлые зависимости (``unsloth``, ``trl``, ``transformers``, ``datasets``)
+импортируются лениво внутри функций, чтобы CLI и тесты не требовали CUDA.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from huefy.config import TrainConfig
+
+if TYPE_CHECKING:
+    from transformers import PreTrainedTokenizerBase
+
+logger = logging.getLogger(__name__)
+
+
+def prepare_dataset(
+    config: TrainConfig,
+    tokenizer: PreTrainedTokenizerBase,
+) -> Any:
+    """Загружает JSONL-датасет и форматирует его чат-шаблоном токенизатора.
+
+    Args:
+        config: Параметры обучения (используется ``data_path``).
+        tokenizer: Токенизатор базовой модели.
+
+    Returns:
+        Разметченный датасет ``datasets`` с полем ``text``.
+    """
+    from datasets import load_dataset
+
+    dataset = load_dataset("json", data_files=str(config.data_path), split="train")
+
+    def format_example(example: dict[str, Any]) -> dict[str, str]:
+        return {"text": tokenizer.apply_chat_template(example["messages"], tokenize=False)}
+
+    return dataset.map(format_example)
+
+
+def export_gguf(
+    model: Any,
+    tokenizer: PreTrainedTokenizerBase,
+    config: TrainConfig,
+) -> Path:
+    """Экспортирует дообученную модель в GGUF (q4_k_m) и возвращает путь к файлу.
+
+    Args:
+        model: PEFT-модель с методом ``save_pretrained_gguf``.
+        tokenizer: Токенизатор базовой модели.
+        config: Параметры обучения (используется ``output_dir``).
+
+    Returns:
+        Путь к файлу ``huefy.q4_k_m.gguf``.
+    """
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained_gguf(str(config.output_dir), tokenizer, quantization_method="q4_k_m")
+
+    target = config.output_dir / "huefy.q4_k_m.gguf"
+    for f in config.output_dir.glob("*.gguf"):
+        if f.name != target.name:
+            f.rename(target)
+            break
+    return target
+
+
+def run_training(config: TrainConfig) -> Path:
+    """Полный цикл обучения: LoRA SFT -> экспорт в GGUF.
+
+    Args:
+        config: Параметры обучения.
+
+    Returns:
+        Путь к сохранённому GGUF-файлу.
+    """
+    from trl import SFTConfig, SFTTrainer
+    from unsloth import FastLanguageModel
+
+    model, tokenizer = FastLanguageModel.from_pretrained(
+        model_name=config.base_model,
+        max_seq_length=config.max_seq_length,
+        dtype=None,
+        load_in_4bit=False,
+    )
+    model = FastLanguageModel.get_peft_model(
+        model,
+        r=config.lora_r,
+        lora_alpha=config.lora_alpha,
+        target_modules="all-linear",
+        lora_dropout=0.0,
+        bias="none",
+    )
+
+    dataset = prepare_dataset(config, tokenizer)
+
+    args = SFTConfig(
+        output_dir=str(config.output_dir / "lora"),
+        per_device_train_batch_size=config.per_device_train_batch_size,
+        gradient_accumulation_steps=config.gradient_accumulation_steps,
+        num_train_epochs=config.num_train_epochs,
+        learning_rate=config.learning_rate,
+        lr_scheduler_type="linear",
+        warmup_steps=10,
+        logging_steps=10,
+        save_strategy="no",
+        optim="adamw_8bit",
+        bf16=True,
+        dataset_text_field="text",
+        seed=config.seed,
+    )
+
+    trainer = SFTTrainer(
+        model=model,
+        processing_class=tokenizer,
+        train_dataset=dataset,
+        args=args,
+    )
+    trainer.train()
+
+    path = export_gguf(model, tokenizer, config)
+    logger.info("Готово! Модель сохранена в %s", path)
+    return path

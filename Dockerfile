@@ -16,6 +16,7 @@ WORKDIR /app
 COPY pyproject.toml .
 RUN uv pip install --system -r pyproject.toml
 
-COPY . .
+COPY src/ src/
+RUN uv pip install --system --no-deps .
 
-CMD ["bash", "-c", "python make_dataset.py && python train.py"]
+CMD ["bash", "-c", "huefy dataset && huefy train"]

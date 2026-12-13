@@ -7,3 +7,8 @@ outputs/
 wandb/
 .env
 huefy.egg-info
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
