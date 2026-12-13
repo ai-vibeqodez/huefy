@@ -1,13 +1,19 @@
 FROM python:3.12-slim
 
-# Лёгкий образ без CUDA: только huefy-core и huefy-bot со своими зависимостями.
-RUN pip install --no-cache-dir uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app
 
+# 1. Кэшируем зависимости отдельно от исходного кода
 COPY pyproject.toml uv.lock ./
-COPY src ./src
+COPY src/huefy_core/pyproject.toml ./src/huefy_core/pyproject.toml
+COPY src/huefy_ml/pyproject.toml ./src/huefy_ml/pyproject.toml
+COPY src/huefy_bot/pyproject.toml ./src/huefy_bot/pyproject.toml
 
+RUN uv sync --frozen --no-dev --no-install-workspace --package huefy-core --package huefy-bot
+
+# 2. Копируем исходники и быстро ставим только сами пакеты workspace
+COPY src ./src
 RUN uv sync --frozen --no-dev --package huefy-core --package huefy-bot
 
 ENV PATH="/app/.venv/bin:${PATH}"

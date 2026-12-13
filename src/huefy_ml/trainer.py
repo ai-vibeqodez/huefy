@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,9 @@ def export_gguf(
 ) -> Path:
     """Экспортирует дообученную модель в GGUF (q4_k_m) и возвращает путь к файлу.
 
+    Учитывает поведение свежих версий ``unsloth``, которые сохраняют квантованный
+    артефакт в соседнюю директорию ``<output_dir>_gguf/``.
+
     Args:
         model: PEFT-модель с методом ``save_pretrained_gguf``.
         tokenizer: Токенизатор базовой модели.
@@ -60,10 +64,18 @@ def export_gguf(
     model.save_pretrained_gguf(str(config.output_dir), tokenizer, quantization_method="q4_k_m")
 
     target = config.output_dir / "huefy.q4_k_m.gguf"
-    for f in config.output_dir.glob("*.gguf"):
-        if f.name != target.name:
-            f.rename(target)
-            break
+    gguf_dir = config.output_dir.with_name(f"{config.output_dir.name}_gguf")
+
+    for search_dir in (gguf_dir, config.output_dir):
+        if not search_dir.exists():
+            continue
+        for f in search_dir.glob("*.gguf"):
+            if f.resolve() != target.resolve():
+                shutil.move(str(f), str(target))
+                if search_dir == gguf_dir:
+                    shutil.rmtree(gguf_dir, ignore_errors=True)
+                return target
+
     return target
 
 

@@ -116,8 +116,11 @@ uv run --no-sync huefy-bot
 # Профиль ml: генерация датасета и обучение на GPU -> huefy.model/huefy.q4_k_m.gguf
 docker compose --profile ml up --build train
 
-# Профиль bot: llama-server на :8080 + лёгкий контейнер бота
-docker compose --profile bot up --build
+# Профиль bot-cpu: llama-server (CPU) на :8080 + лёгкий контейнер бота
+docker compose --profile bot-cpu up --build -d
+
+# Профиль bot-gpu: llama-server (CUDA) на :8080 + лёгкий контейнер бота
+docker compose --profile bot-gpu up --build -d
 ```
 
 Требуется [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) для профиля `ml`.

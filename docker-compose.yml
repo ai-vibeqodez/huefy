@@ -1,9 +1,24 @@
+x-llama-common: &llama-common
+  restart: unless-stopped
+  volumes:
+    - ./huefy.model:/models:ro
+  expose:
+    - "8080"
+  ports:
+    - "127.0.0.1:8080:8080"
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 15s
+
 services:
   train:
     profiles: ["ml"]
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.ml
     volumes:
       - ./huefy.dataset:/app/huefy.dataset
       - ./huefy.model:/app/huefy.model
@@ -17,13 +32,10 @@ services:
               count: all
               capabilities: [gpu]
 
-  llama-server:
-    profiles: ["bot"]
+  llama-server-cpu:
+    <<: *llama-common
+    profiles: ["bot-cpu"]
     image: ghcr.io/ggml-org/llama.cpp:server
-    volumes:
-      - ./huefy.model:/models:ro
-    ports:
-      - "8080:8080"
     command:
       - --model
       - /models/huefy.q4_k_m.gguf
@@ -33,16 +45,50 @@ services:
       - "8080"
       - --alias
       - huefy
+      - --ctx-size
+      - "512"
+
+  llama-server-gpu:
+    <<: *llama-common
+    profiles: ["bot-gpu"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - --model
+      - /models/huefy.q4_k_m.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --alias
+      - huefy
+      - --ctx-size
+      - "512"
+      - --n-gpu-layers
+      - "99"
 
   bot:
-    profiles: ["bot"]
+    profiles: ["bot-cpu", "bot-gpu"]
     build:
       context: .
       dockerfile: Dockerfile.bot
     env_file: .env
-    depends_on:
-      - llama-server
     restart: unless-stopped
+    depends_on:
+      llama-server-cpu:
+        condition: service_healthy
+        required: false
+      llama-server-gpu:
+        condition: service_healthy
+        required: false
 
 volumes:
   hf_cache:
