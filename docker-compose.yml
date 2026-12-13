@@ -1,6 +1,9 @@
 services:
-  huefy:
-    build: .
+  train:
+    profiles: ["ml"]
+    build:
+      context: .
+      dockerfile: Dockerfile
     volumes:
       - ./huefy.dataset:/app/huefy.dataset
       - ./huefy.model:/app/huefy.model
@@ -13,7 +16,33 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
-    command: bash -c "huefy dataset && huefy train"
+
+  llama-server:
+    profiles: ["bot"]
+    image: ghcr.io/ggml-org/llama.cpp:server
+    volumes:
+      - ./huefy.model:/models:ro
+    ports:
+      - "8080:8080"
+    command:
+      - --model
+      - /models/huefy.q4_k_m.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --alias
+      - huefy
+
+  bot:
+    profiles: ["bot"]
+    build:
+      context: .
+      dockerfile: Dockerfile.bot
+    env_file: .env
+    depends_on:
+      - llama-server
+    restart: unless-stopped
 
 volumes:
   hf_cache:

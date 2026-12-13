@@ -6,21 +6,21 @@ import json
 import logging
 import random
 from pathlib import Path
-from typing import Literal, TypeAlias, TypedDict
+from typing import Literal, TypedDict
 
 from pymorphy3 import MorphAnalyzer
 from pymorphy3.analyzer import Parse
 
-from huefy.config import DatasetConfig
-from huefy.lexicon import ADJECTIVES, ADVERBS, NOUNS, VERBS
-from huefy.phonetics import huefy
+from huefy_core.config import DatasetConfig
+from huefy_core.lexicon import ADJECTIVES, ADVERBS, NOUNS, VERBS
+from huefy_core.phonetics import huefy
 
 logger = logging.getLogger(__name__)
 
-Role: TypeAlias = Literal["user", "assistant"]
+type Role = Literal["user", "assistant"]
 """Роль участника диалога."""
 
-WordPair: TypeAlias = tuple[str, str]
+type WordPair = tuple[str, str]
 """Пара (оригинальное слово или фраза, преобразованное ядро)."""
 
 

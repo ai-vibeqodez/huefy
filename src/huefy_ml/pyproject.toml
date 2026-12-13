@@ -1,0 +1,30 @@
+[project]
+name = "huefy-ml"
+version = "0.1.0"
+description = "SFT + LoRA обучение и экспорт huefy в GGUF"
+requires-python = ">=3.12"
+dependencies = [
+    "huefy-core",
+    "torch",
+    "transformers",
+    "peft",
+    "trl",
+    "datasets",
+    "unsloth",
+]
+
+[project.scripts]
+huefy-ml = "huefy_ml.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["huefy_ml"]
+
+[tool.setuptools.package-dir]
+huefy_ml = "."
+
+[tool.uv.sources]
+huefy-core = { workspace = true }

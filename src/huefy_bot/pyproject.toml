@@ -1,0 +1,27 @@
+[project]
+name = "huefy-bot"
+version = "0.1.0"
+description = "Telegram-бот huefy поверх llama-server"
+requires-python = ">=3.12"
+dependencies = [
+    "huefy-core",
+    "aiogram>=3.15",
+    "httpx>=0.28",
+    "pydantic-settings>=2.6",
+]
+
+[project.scripts]
+huefy-bot = "huefy_bot.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["huefy_bot"]
+
+[tool.setuptools.package-dir]
+huefy_bot = "."
+
+[tool.uv.sources]
+huefy-core = { workspace = true }

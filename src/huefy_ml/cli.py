@@ -1,4 +1,4 @@
-"""Единый CLI пакета huefy: подкоманды ``dataset`` и ``train``."""
+"""Единый CLI пакета huefy-ml: подкоманды ``dataset`` и ``train``."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 
-from huefy.config import DatasetConfig, TrainConfig
+from huefy_core.config import DatasetConfig
+from huefy_ml.config import TrainConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -16,7 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     dataset_defaults = DatasetConfig()
     train_defaults = TrainConfig()
 
-    parser = argparse.ArgumentParser(prog="huefy", description="huefy: датасет и обучение.")
+    parser = argparse.ArgumentParser(prog="huefy-ml", description="huefy: датасет и обучение.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     dataset = subparsers.add_parser("dataset", help="Сгенерировать датасет.")
@@ -87,7 +88,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "dataset":
-        from huefy.dataset import generate_dataset
+        from huefy_core.dataset import generate_dataset
 
         generate_dataset(
             DatasetConfig(
@@ -97,7 +98,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
     elif args.command == "train":
-        from huefy.trainer import run_training
+        from huefy_ml.trainer import run_training
 
         run_training(
             TrainConfig(

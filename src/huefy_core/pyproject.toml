@@ -1,0 +1,16 @@
+[project]
+name = "huefy-core"
+version = "0.1.0"
+description = "Чистая логика фонетической редупликации и генерации датасета"
+requires-python = ">=3.12"
+dependencies = ["pymorphy3>=2.0"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["huefy_core"]
+
+[tool.setuptools.package-dir]
+huefy_core = "."

@@ -5,24 +5,28 @@ on:
   pull_request:
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
+          enable-cache: true
 
-      # Тяжёлые CUDA-пакеты (torch, unsloth, trl) в CI не ставим:
-      # тесты проверяют только фонетику и генератор датасета.
-      - name: Install test dependencies
-        run: pip install pymorphy3 pytest ruff
+      - name: Install Python 3.12 and lightweight environment
+        run: |
+          uv python install 3.12
+          uv sync --frozen --package huefy --package huefy-core --package huefy-bot
 
       - name: Ruff
-        run: ruff check src tests
+        run: uv run --no-sync ruff check src tests
+
+      - name: Mypy
+        run: uv run --no-sync mypy
+
+      - name: Import contracts
+        run: PYTHONPATH=src uv run --no-sync lint-imports
 
       - name: Pytest
-        env:
-          PYTHONPATH: src
-        run: pytest
+        run: uv run --no-sync pytest

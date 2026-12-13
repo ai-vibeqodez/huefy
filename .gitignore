@@ -6,7 +6,7 @@ __pycache__/
 outputs/
 wandb/
 .env
-huefy.egg-info
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

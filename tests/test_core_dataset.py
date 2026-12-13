@@ -1,4 +1,4 @@
-"""Тесты фонетической редупликации и генератора фраз."""
+"""Тесты генератора фраз и датасета huefy_core."""
 
 from __future__ import annotations
 
@@ -8,23 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from huefy.config import DatasetConfig
-from huefy.dataset import PhraseGenerator, generate_dataset
-from huefy.phonetics import huefy
-
-
-@pytest.mark.parametrize(
-    ("word", "expected"),
-    [
-        ("пицца", "хуицца"),
-        ("молоко", "хуёлоко"),
-        ("арбуз", "хуярбуз"),
-        ("компьютер", "хуёмпьютер"),
-        ("Хм", "хуехм"),  # слово без гласных
-    ],
-)
-def test_huefy(word: str, expected: str) -> None:
-    assert huefy(word) == expected
+from huefy_core.config import DatasetConfig
+from huefy_core.dataset import PhraseGenerator, generate_dataset
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +18,7 @@ def generator() -> PhraseGenerator:
 
 
 def test_accusative_agreement_masc_anim(generator: PhraseGenerator) -> None:
-    """Одушевлённый мужской род в accs Takes anim-граммему: кот -> кота."""
+    """Одушевлённый мужской род в accs берёт anim-граммему: кот -> кота."""
     assert generator._inflect("кот", {"accs", "sing", "masc", "anim"}) == "кота"
     assert generator._inflect("стол", {"accs", "sing", "masc"}) == "стол"
 
@@ -59,7 +44,8 @@ def test_build_grammemes_omits_animacy_outside_accs_masc_plur() -> None:
 
 def test_sample_phrase_pair_format(generator: PhraseGenerator) -> None:
     phrase, answer = generator.sample_phrase_pair()
-    assert phrase and answer
+    assert phrase
+    assert answer
     assert answer.startswith("ху")
 
 

@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from huefy.config import TrainConfig
+from huefy_ml.config import TrainConfig
 
 if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 def prepare_dataset(
     config: TrainConfig,
     tokenizer: PreTrainedTokenizerBase,
-) -> Any:
+) -> Any:  # noqa: ANN401 — datasets.Dataset не типизируется без тяжёлых зависимостей
     """Загружает JSONL-датасет и форматирует его чат-шаблоном токенизатора.
 
     Args:
@@ -42,7 +42,7 @@ def prepare_dataset(
 
 
 def export_gguf(
-    model: Any,
+    model: Any,  # noqa: ANN401 — PEFT-модель unsloth не имеет публичных стабов
     tokenizer: PreTrainedTokenizerBase,
     config: TrainConfig,
 ) -> Path:

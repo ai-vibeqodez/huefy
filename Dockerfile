@@ -12,11 +12,13 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app
 
-# Сначала зависимости — слой кэшируется отдельно от кода
-COPY pyproject.toml .
-RUN uv pip install --system -r pyproject.toml
+COPY pyproject.toml uv.lock ./
+COPY src ./src
 
-COPY src/ src/
-RUN uv pip install --system --no-deps .
+# Базовый образ может содержать Python < 3.12, поэтому ставим нужный через uv.
+RUN uv python install 3.12 \
+    && uv sync --frozen --no-dev --package huefy-ml --python 3.12
 
-CMD ["bash", "-c", "huefy dataset && huefy train"]
+ENV PATH="/app/.venv/bin:${PATH}"
+
+CMD ["bash", "-c", "huefy-ml dataset && huefy-ml train"]

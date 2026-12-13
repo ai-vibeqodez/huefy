@@ -1,11 +1,12 @@
-"""Тест CLI: подкоманда dataset с дефолтами из slots-датаклассов."""
+"""Тест CLI huefy-ml: подкоманда dataset с дефолтами из slots-датаклассов."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from huefy.cli import main
+from huefy_core.config import DatasetConfig
+from huefy_ml.cli import build_parser, main
 
 
 def test_cli_dataset_command(tmp_path: Path) -> None:
@@ -15,11 +16,8 @@ def test_cli_dataset_command(tmp_path: Path) -> None:
     assert len(rows) == 4
 
 
-def test_cli_dataset_defaults_parse(tmp_path: Path) -> None:
+def test_cli_dataset_defaults_parse() -> None:
     """Регрессия: default'ы argparse берутся из инстанса, а не class-атрибута slots."""
-    from huefy.cli import build_parser
-    from huefy.config import DatasetConfig
-
     args = build_parser().parse_args(["dataset"])
     defaults = DatasetConfig()
     assert args.output == defaults.output_path
