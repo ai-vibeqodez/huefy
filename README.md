@@ -1,7 +1,18 @@
-# huefy
+<div align="center">
+  <img src="logo.svg" alt="huefy logo" width="140" height="140" />
+  <h1>huefy</h1>
+  <p><strong>Нейросетевой фонетический редупликатор русских слов и фраз</strong></p>
+  <p>
+    <img src="https://shields.io/badge/Python-3.10+-F59E0B?style=flat-square&logo=python&logoColor=white" alt="Python" />
+    <img src="https://shields.io/badge/Fine--tuning-SFT%20%2B%20LoRA-EC4899?style=flat-square" alt="SFT + LoRA" />
+    <img src="https://shields.io/badge/Format-GGUF%20(q4__k__m)-8B5CF6?style=flat-square" alt="GGUF" />
+    <img src="https://shields.io/badge/Hardware-NVIDIA%20GPU-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="NVIDIA GPU" />
+  </p>
+</div>
 
-Учебно-исследовательский пет-проект: фонетическая редупликация русских слов и выделение главного слова из фраз.
-Датасет генерируется, модель дообучается через SFT + LoRA и конвертируется в GGUF (q4_k_m).
+---
+
+> Учебно-исследовательский пет-проект: генерация синтетического датасета, дообучение LLM через **SFT + LoRA** на выделение смыслового ядра из фраз и экспорт в формат **GGUF (`q4_k_m`)**.
 
 ## Правила преобразования
 
