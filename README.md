@@ -9,12 +9,11 @@
     <img src="https://shields.io/badge/Format-GGUF%20(q4__k__m)-8B5CF6?style=flat-square" alt="GGUF" />
   </p>
   <p>
-    <a href="https://huggingface.co">
+    <a href="https://huggingface.co/loktionov129/huefy.mode">
       <img src="https://shields.io/badge/🤗_Model-loktionov129%2Fhuefy.model-F59E0B?style=flat-square" alt="HF Model" />
     </a>
-    <a href="https://huggingface.co">
-      <img src="https://shields.io/badge/🤗_Dataset-loktionov129%2Fhuefy.dataset-EC4899?style=flat-square
-" alt="HF Dataset" />
+    <a href="https://huggingface.co/datasets/loktionov129/huefy.dataset">
+      <img src="https://shields.io/badge/🤗_Dataset-loktionov129%2Fhuefy.dataset-EC4899?style=flat-square" alt="HF Dataset" />
     </a>
   </p>
 </div>
