@@ -6,3 +6,4 @@ __pycache__/
 outputs/
 wandb/
 .env
+huefy.egg-info

@@ -26,9 +26,8 @@ NOUNS = [
 ]
 
 VERBS = [
-    "сделать", "сдать", "купить", "съесть", "выпить", "написать", "удалить",
-    "запустить", "проверить", "найти", "забыть", "открыть", "закрыть", "починить",
-    "принести", "убрать", "включить", "выключить", "скачать", "загрузить", "отправить"
+    "найти", "взять", "убрать", "проверить", "показать", "купить",
+    "выбрать", "оставить", "забыть", "принести", "открыть", "починить"
 ]
 
 ADJ = [
@@ -69,28 +68,34 @@ def make_phrase():
     p_noun = parse_first(noun)
     gender = p_noun.tag.gender if p_noun else None
     number = (p_noun.tag.number or "sing") if p_noun else "sing"
+    animacy = p_noun.tag.animacy if p_noun else None
+
+    def feats_for(case):
+        f = {case, number}
+        if number == "sing" and gender:
+            f.add(gender)
+        # pymorphy3: anim/inan передавать только в accs при masc или plur,
+        # иначе inflect() вернёт None
+        if case == "accs" and (gender == "masc" or number == "plur") and animacy:
+            f.add(animacy)
+        return f
+
     case = random.choice(["nomn", "accs"])
-    inflected_noun = try_inflect(noun, {case, number}) or noun
+    inflected_noun = try_inflect(noun, feats_for(case)) or noun
 
     adj = random.choice(ADJ)
-    feats = {case, number}
-    if number == "sing" and gender:
-        feats.add(gender)
-    inflected_adj = try_inflect(adj, feats) or adj
+    inflected_adj = try_inflect(adj, feats_for(case)) or adj
 
     pattern_type = random.randint(1, 4)
     if pattern_type == 1:
         phrase = f"{inflected_adj} {inflected_noun}"
     elif pattern_type == 2:
-        acc_noun = try_inflect(noun, {"accs", number}) or noun
+        acc_noun = try_inflect(noun, feats_for("accs")) or noun
         phrase = f"{random.choice(VERBS)} {acc_noun}"
         inflected_noun = acc_noun
     elif pattern_type == 3:
-        acc_noun = try_inflect(noun, {"accs", number}) or noun
-        acc_adj_feats = {"accs", number}
-        if number == "sing" and gender:
-            acc_adj_feats.add(gender)
-        acc_adj = try_inflect(adj, acc_adj_feats) or adj
+        acc_noun = try_inflect(noun, feats_for("accs")) or noun
+        acc_adj = try_inflect(adj, feats_for("accs")) or adj
         phrase = f"{random.choice(ADV)} {random.choice(VERBS)} {acc_adj} {acc_noun}"
         inflected_noun = acc_noun
     else:
