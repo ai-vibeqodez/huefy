@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiogram.types import Chat, Message
+from aiogram import Bot
+from aiogram.types import Chat, Message, User
 
 from huefy_bot.config import BotSettings
 from huefy_bot.handlers import HELP_TEXT, START_TEXT, cmd_help, cmd_start, handle_text, router
@@ -138,9 +139,17 @@ def make_group_message(
 
 
 def make_bot(bot_id: int = 42, username: str = "huefy_bot") -> MagicMock:
-    bot = MagicMock()
+    bot = MagicMock(spec=Bot)
     bot.id = bot_id
-    bot.username = username
+    me = MagicMock()
+    me.username = username
+    bot.me = AsyncMock(return_value=me)
+    return bot
+
+
+def make_real_bot(bot_id: int = 42, username: str = "huefy_bot") -> Bot:
+    bot = Bot(token="42:TEST_TOKEN")
+    bot._me = User(id=bot_id, is_bot=True, first_name="Huefy", username=username)
     return bot
 
 
@@ -182,6 +191,27 @@ async def test_group_mention_answers_directly_and_strips_mention() -> None:
 
     llm.chat.assert_awaited_once_with("молоко")
     message.answer.assert_awaited_once_with("хуёлоко")
+
+
+async def test_group_mention_works_with_real_aiogram_bot() -> None:
+    message = make_group_message("@huefy_bot молоко")
+    llm = make_llm("хуёлоко")
+    settings = make_settings(group_reply_prob=0.0, group_min_text_len=100)
+
+    await handle_text(message, llm, settings, make_real_bot(username="huefy_bot"))
+
+    llm.chat.assert_awaited_once_with("молоко")
+    message.answer.assert_awaited_once_with("хуёлоко")
+
+
+async def test_group_reply_works_with_real_aiogram_bot() -> None:
+    message = make_group_message("молоко", reply_to_user_id=42)
+    llm = make_llm("хуёлоко")
+    settings = make_settings(group_reply_prob=0.0, group_min_text_len=100)
+
+    await handle_text(message, llm, settings, make_real_bot(bot_id=42))
+
+    llm.chat.assert_awaited_once_with("молоко")
 
 
 async def test_group_mention_is_case_insensitive() -> None:

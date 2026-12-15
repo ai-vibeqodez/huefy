@@ -6,6 +6,7 @@ import logging
 import random
 import re
 import time
+from functools import lru_cache
 from typing import Final
 
 from aiogram import Bot, F, Router
@@ -51,12 +52,13 @@ def _default_settings() -> BotSettings:
     return BotSettings(
         _env_file=None,  # type: ignore[call-arg]
         bot_token=SecretStr(""),
-        group_reply_prob=0.2,
-        group_cooldown_sec=60,
-        group_min_text_len=5,
-        group_max_text_len=120,
-        group_min_word_len=6,
     )
+
+
+@lru_cache(maxsize=8)
+def _mention_re(username: str) -> re.Pattern[str]:
+    """Компилирует regex упоминания бота (кэшируется по username)."""
+    return re.compile(rf"@{re.escape(username)}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 def _is_group(message: Message) -> bool:
@@ -65,7 +67,7 @@ def _is_group(message: Message) -> bool:
     return getattr(chat, "type", None) in {"group", "supergroup"}
 
 
-def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool, str]:
+async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool, str]:
     """Проверяет reply на бота или упоминание ``@username`` и вырезает упоминание."""
     if bot is None:
         return False, text
@@ -76,12 +78,15 @@ def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool,
     reply_from_id = getattr(reply_from, "id", None) if reply_from is not None else None
     direct = bot_id is not None and reply_from_id == bot_id
 
-    username = getattr(bot, "username", None)
+    username: str | None = None
+    try:
+        me = await bot.me()
+        username = getattr(me, "username", None)
+    except Exception:
+        logger.warning("Не удалось получить username бота", exc_info=True)
+
     if isinstance(username, str) and username:
-        mention_re = re.compile(
-            rf"@{re.escape(username.lstrip('@'))}(?![A-Za-z0-9_])",
-            re.IGNORECASE,
-        )
+        mention_re = _mention_re(username.lstrip("@"))
         if mention_re.search(text):
             direct = True
             text = mention_re.sub("", text).strip()
@@ -145,10 +150,7 @@ async def handle_text(
         settings = _default_settings()
 
     if _is_group(message):
-        effective_bot: Bot | None = bot
-        if effective_bot is None:
-            effective_bot = getattr(message, "bot", None)
-        direct, text = _direct_address(message, effective_bot, text)
+        direct, text = await _direct_address(message, bot, text)
         if not direct and not _should_answer_in_group(message, text, settings):
             return
 
