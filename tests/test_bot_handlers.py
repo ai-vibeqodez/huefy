@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiogram.types import Chat, Message
 
+from huefy_bot.config import BotSettings
 from huefy_bot.handlers import HELP_TEXT, START_TEXT, cmd_help, cmd_start, handle_text, router
 from huefy_bot.llm_client import LLMClient, LLMError
 
@@ -92,3 +94,200 @@ async def test_text_filter_rejects_commands() -> None:
 
     first_filter = handler.filters[0]  # type: ignore[attr-defined]
     assert await first_filter.call(message) is False
+
+
+@pytest.fixture(autouse=True)
+def _clear_last_reply_at() -> None:
+    import huefy_bot.handlers as handlers_module
+
+    handlers_module.last_reply_at.clear()
+
+
+def make_settings(**overrides: object) -> BotSettings:
+    values: dict[str, object] = {
+        "bot_token": "123:abc",
+        "group_reply_prob": 1.0,
+        "group_cooldown_sec": 60,
+        "group_min_text_len": 5,
+        "group_max_text_len": 120,
+        "group_min_word_len": 6,
+    }
+    values.update(overrides)
+    return BotSettings(_env_file=None, **values)  # type: ignore[arg-type]
+
+
+def make_group_message(
+    text: str,
+    chat_type: str = "group",
+    chat_id: int = -100,
+    reply_to_user_id: int | None = None,
+) -> MagicMock:
+    message = MagicMock(spec=Message)
+    message.text = text
+    message.answer = AsyncMock()
+    message.chat = MagicMock()
+    message.chat.type = chat_type
+    message.chat.id = chat_id
+    if reply_to_user_id is None:
+        message.reply_to_message = None
+    else:
+        message.reply_to_message = MagicMock()
+        message.reply_to_message.from_user = MagicMock()
+        message.reply_to_message.from_user.id = reply_to_user_id
+    return message
+
+
+def make_bot(bot_id: int = 42, username: str = "huefy_bot") -> MagicMock:
+    bot = MagicMock()
+    bot.id = bot_id
+    bot.username = username
+    return bot
+
+
+async def test_private_chat_answers_ignoring_group_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.99)
+    message = make_group_message("ок", chat_type="private")
+    llm = make_llm("хуёк")
+    settings = make_settings(
+        group_reply_prob=0.0,
+        group_min_text_len=50,
+        group_max_text_len=60,
+    )
+
+    await handle_text(message, llm, settings, make_bot())
+
+    llm.chat.assert_awaited_once_with("ок")
+    message.answer.assert_awaited_once_with("хуёк")
+
+
+async def test_group_reply_to_bot_answers_directly_even_with_zero_probability() -> None:
+    message = make_group_message("какая-то ерунда", reply_to_user_id=42)
+    llm = make_llm("хуёрунда")
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    llm.chat.assert_awaited_once_with("какая-то ерунда")
+    message.answer.assert_awaited_once_with("хуёрунда")
+
+
+async def test_group_mention_answers_directly_and_strips_mention() -> None:
+    message = make_group_message("@huefy_bot молоко")
+    llm = make_llm("хуёлоко")
+    settings = make_settings(group_reply_prob=0.0, group_min_text_len=100)
+
+    await handle_text(message, llm, settings, make_bot(username="huefy_bot"))
+
+    llm.chat.assert_awaited_once_with("молоко")
+    message.answer.assert_awaited_once_with("хуёлоко")
+
+
+async def test_group_mention_is_case_insensitive() -> None:
+    message = make_group_message("@Huefy_Bot молоко")
+    llm = make_llm("хуёлоко")
+    settings = make_settings(group_reply_prob=0.0)
+
+    await handle_text(message, llm, settings, make_bot(username="huefy_bot"))
+
+    llm.chat.assert_awaited_once_with("молоко")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ок",
+        "молоко " + "очень длинное сообщение " * 10,
+        "смотри https://example.com/молоко",
+        "зайди http://example.com/молоко",
+        "канал t.me/huefy/молоко",
+        "12345",
+        "Владимир",
+    ],
+)
+async def test_group_filters_skip_message_before_llm(text: str) -> None:
+    message = make_group_message(text)
+    llm = make_llm("ответ")
+    settings = make_settings()
+
+    await handle_text(message, llm, settings, make_bot())
+
+    llm.chat.assert_not_awaited()
+    message.answer.assert_not_awaited()
+
+
+async def test_group_cooldown_blocks_repeated_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_cooldown_sec=60)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    first = make_group_message("молоко")
+    await handle_text(first, llm, settings, bot)
+    llm.chat.assert_awaited_once_with("молоко")
+
+    now[0] = 130.0
+    blocked = make_group_message("молоко")
+    await handle_text(blocked, llm, settings, bot)
+    assert llm.chat.await_count == 1
+    blocked.answer.assert_not_awaited()
+
+    now[0] = 161.0
+    second = make_group_message("молоко")
+    await handle_text(second, llm, settings, bot)
+    assert llm.chat.await_count == 2
+    second.answer.assert_awaited_once_with("хуёлоко")
+
+
+async def test_group_cooldown_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_cooldown_sec=60)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    await handle_text(make_group_message("молоко", chat_id=-100), llm, settings, bot)
+    await handle_text(make_group_message("молоко", chat_id=-200), llm, settings, bot)
+
+    assert llm.chat.await_count == 2
+
+
+async def test_group_probability_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    rollout = [0.5]
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: rollout[0])
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    settings = make_settings(group_reply_prob=0.2, group_cooldown_sec=0)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    skipped = make_group_message("молоко")
+    await handle_text(skipped, llm, settings, bot)
+    llm.chat.assert_not_awaited()
+    assert handlers_module.last_reply_at == {}
+
+    rollout[0] = 0.1
+    accepted = make_group_message("молоко")
+    await handle_text(accepted, llm, settings, bot)
+    llm.chat.assert_awaited_once_with("молоко")
+    assert handlers_module.last_reply_at[-100] == 100.0
+
+
+async def test_group_direct_mention_bypasses_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_cooldown_sec=10_000)
+    bot = make_bot(username="huefy_bot")
+    llm = make_llm("хуёлоко")
+
+    await handle_text(make_group_message("молоко"), llm, settings, bot)
+    await handle_text(make_group_message("@huefy_bot молоко"), llm, settings, bot)
+
+    assert llm.chat.await_count == 2
