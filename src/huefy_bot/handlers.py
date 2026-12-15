@@ -28,6 +28,13 @@ last_reply_at: dict[int, float] = {}
 # Переопределения вероятности ответа по chat_id (диапазон 0.0..1.0).
 chat_reply_prob: dict[int, float] = {}
 
+# До какого момента (time.monotonic) бот молчит в чате: chat_id -> monotonic.
+muted_until: dict[int, float] = {}
+
+MUTE_DEFAULT_MINUTES: Final[int] = 30
+MUTE_MIN_MINUTES: Final[int] = 1
+MUTE_MAX_MINUTES: Final[int] = 1440
+
 LINK_MARKERS: Final[tuple[str, ...]] = ("http://", "https://", "t.me/")
 
 START_TEXT: Final[str] = (
@@ -41,15 +48,23 @@ HELP_TEXT: Final[str] = (
     "huefy превращает русское слово или фразу в шуточную форму по первой гласной: "
     "«пицца» → «хуицца», «молоко» → «хуёлоко».\n\n"
     "Просто отправь любой текст в личный или групповой чат — отвечу без тега и реплая. "
-    "Команды: /start, /help, /chance [0..100].\n\n"
+    "Команды: /start, /help, /chance [0..100], /mute [минуты], /unmute.\n\n"
     "В группах /chance 25 задаёт вероятность случайного ответа (25%), "
-    "/chance без аргумента покажет текущее значение."
+    "/chance без аргумента покажет текущее значение.\n"
+    "/mute [минуты] усыпляет бота в этом чате (без аргумента — на 30 минут), "
+    "/unmute возвращает его досрочно."
 )
 
 CHANCE_CURRENT_TEXT: Final[str] = "Текущий шанс ответа: {percent}%"
 CHANCE_SET_TEXT: Final[str] = "Шанс ответа в этом чате: {percent}%"
 CHANCE_USAGE_TEXT: Final[str] = "Укажи число от 0 до 100, например: /chance 15."
 CHANCE_PRIVATE_TEXT: Final[str] = "Команда /chance работает только в группах."
+
+MUTE_SET_TEXT: Final[str] = "Молчу на {minutes} мин. Вернуть меня — /unmute."
+MUTE_USAGE_TEXT: Final[str] = "Укажи количество минут от 1 до 1440, например: /mute 15."
+MUTE_PRIVATE_TEXT: Final[str] = "Команда /mute работает только в группах."
+UNMUTE_TEXT: Final[str] = "Снова в строю."
+UNMUTE_PRIVATE_TEXT: Final[str] = "Команда /unmute работает только в группах."
 
 
 def _local_huefy(text: str) -> str:
@@ -106,6 +121,22 @@ def _command_argument(text: str) -> str | None:
         return None
     argument = parts[1].strip()
     return argument or None
+
+
+def _parse_mute_minutes(raw: str) -> int | None:
+    """Разбирает количество минут; None, если значение невалидно или вне диапазона."""
+    try:
+        minutes = int(raw)
+    except ValueError:
+        return None
+    if not MUTE_MIN_MINUTES <= minutes <= MUTE_MAX_MINUTES:
+        return None
+    return minutes
+
+
+def _is_muted(message: Message) -> bool:
+    """Возвращает True, если бот ещё молчит в этом чате."""
+    return time.monotonic() < muted_until.get(message.chat.id, 0.0)
 
 
 async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool, str]:
@@ -199,6 +230,38 @@ async def cmd_chance(message: Message, settings: BotSettings | None = None) -> N
     await message.answer(CHANCE_SET_TEXT.format(percent=_format_percent(percent / 100)))
 
 
+@router.message(Command("mute"))
+async def cmd_mute(message: Message) -> None:
+    """Усыпляет бота в групповом чате на указанное число минут."""
+    if not _is_group(message):
+        await message.answer(MUTE_PRIVATE_TEXT)
+        return
+
+    argument = _command_argument(message.text or "")
+    if argument is None:
+        minutes = MUTE_DEFAULT_MINUTES
+    else:
+        parsed = _parse_mute_minutes(argument)
+        if parsed is None:
+            await message.answer(MUTE_USAGE_TEXT)
+            return
+        minutes = parsed
+
+    muted_until[message.chat.id] = time.monotonic() + minutes * 60
+    await message.answer(MUTE_SET_TEXT.format(minutes=minutes))
+
+
+@router.message(Command("unmute"))
+async def cmd_unmute(message: Message) -> None:
+    """Досрочно снимает мут в групповом чате."""
+    if not _is_group(message):
+        await message.answer(UNMUTE_PRIVATE_TEXT)
+        return
+
+    muted_until.pop(message.chat.id, None)
+    await message.answer(UNMUTE_TEXT)
+
+
 @router.message(
     F.text & ~F.text.startswith("/"),
     F.chat.type.in_({"private", "group", "supergroup"}),
@@ -218,6 +281,8 @@ async def handle_text(
         settings = _default_settings()
 
     if _is_group(message):
+        if _is_muted(message):
+            return
         direct, text = await _direct_address(message, bot, text)
         if not direct and not _should_answer_in_group(message, text, settings):
             return
