@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import logging
+import random
+import re
+import time
+from functools import lru_cache
 from typing import Final
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message
+from pydantic import SecretStr
 
+from huefy_bot.config import BotSettings
 from huefy_bot.llm_client import LLMClient, LLMError
-from huefy_core import huefy
+from huefy_core import has_juicy_word, huefy
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="huefy")
+
+last_reply_at: dict[int, float] = {}
+
+LINK_MARKERS: Final[tuple[str, ...]] = ("http://", "https://", "t.me/")
 
 START_TEXT: Final[str] = (
     "Привет! Я huefy-бот.\n\n"
@@ -37,6 +47,78 @@ def _local_huefy(text: str) -> str:
     return huefy(words[-1] if words else text)
 
 
+def _default_settings() -> BotSettings:
+    """Настройки с дефолтами на случай прямого вызова хендлера без контекста."""
+    return BotSettings(
+        _env_file=None,  # type: ignore[call-arg]
+        bot_token=SecretStr(""),
+    )
+
+
+@lru_cache(maxsize=8)
+def _mention_re(username: str) -> re.Pattern[str]:
+    """Компилирует regex упоминания бота (кэшируется по username)."""
+    return re.compile(rf"@{re.escape(username)}(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+def _is_group(message: Message) -> bool:
+    """Возвращает True для групповых и супергрупповых чатов."""
+    chat = getattr(message, "chat", None)
+    return getattr(chat, "type", None) in {"group", "supergroup"}
+
+
+async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool, str]:
+    """Проверяет reply на бота или упоминание ``@username`` и вырезает упоминание."""
+    if bot is None:
+        return False, text
+
+    bot_id = getattr(bot, "id", None)
+    reply = getattr(message, "reply_to_message", None)
+    reply_from = getattr(reply, "from_user", None) if reply is not None else None
+    reply_from_id = getattr(reply_from, "id", None) if reply_from is not None else None
+    direct = bot_id is not None and reply_from_id == bot_id
+
+    username: str | None = None
+    try:
+        me = await bot.me()
+        username = getattr(me, "username", None)
+    except Exception:
+        logger.warning("Не удалось получить username бота", exc_info=True)
+
+    if isinstance(username, str) and username:
+        mention_re = _mention_re(username.lstrip("@"))
+        if mention_re.search(text):
+            direct = True
+            text = mention_re.sub("", text).strip()
+
+    return direct, text
+
+
+def _should_answer_in_group(message: Message, text: str, settings: BotSettings) -> bool:
+    """Применяет базовые фильтры, морфологический отбор, кулдаун и вероятность."""
+    if len(text) < settings.group_min_text_len or len(text) > settings.group_max_text_len:
+        return False
+
+    lowered = text.lower()
+    if any(marker in lowered for marker in LINK_MARKERS):
+        return False
+
+    if not has_juicy_word(text, min_word_len=settings.group_min_word_len):
+        return False
+
+    chat_id = message.chat.id
+    now = time.monotonic()
+    previous = last_reply_at.get(chat_id)
+    if previous is not None and now - previous < settings.group_cooldown_sec:
+        return False
+
+    if random.random() >= settings.group_reply_prob:
+        return False
+
+    last_reply_at[chat_id] = now
+    return True
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
     """Отвечает на ``/start`` приветствием."""
@@ -53,11 +135,24 @@ async def cmd_help(message: Message) -> None:
     F.text & ~F.text.startswith("/"),
     F.chat.type.in_({"private", "group", "supergroup"}),
 )
-async def handle_text(message: Message, llm: LLMClient) -> None:
-    """Хуефицирует любое текстовое сообщение в личном или групповом чате."""
+async def handle_text(
+    message: Message,
+    llm: LLMClient,
+    settings: BotSettings | None = None,
+    bot: Bot | None = None,
+) -> None:
+    """Хуефицирует любое личное сообщение или подходящее сообщение в группе."""
     text = (message.text or "").strip()
     if not text:
         return
+
+    if settings is None:
+        settings = _default_settings()
+
+    if _is_group(message):
+        direct, text = await _direct_address(message, bot, text)
+        if not direct and not _should_answer_in_group(message, text, settings):
+            return
 
     try:
         answer = await llm.chat(text)

@@ -22,7 +22,7 @@ async def run() -> None:
     dispatcher.include_router(router)
 
     try:
-        await dispatcher.start_polling(bot, llm=llm)
+        await dispatcher.start_polling(bot, llm=llm, settings=settings)
     finally:
         await llm.aclose()
         await bot.session.close()
