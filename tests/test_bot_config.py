@@ -18,7 +18,7 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.llm_base_url == "http://llama-server:8080/v1"
     assert settings.llm_api_key.get_secret_value() == ""
     assert settings.llm_model == "huefy"
-    assert settings.group_reply_prob == 0.2
+    assert settings.group_reply_prob == 0.15
     assert settings.group_cooldown_sec == 60
     assert settings.group_min_text_len == 5
     assert settings.group_max_text_len == 120
