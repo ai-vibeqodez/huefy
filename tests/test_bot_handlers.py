@@ -10,7 +10,20 @@ from aiogram import Bot
 from aiogram.types import Chat, Message, User
 
 from huefy_bot.config import BotSettings
-from huefy_bot.handlers import HELP_TEXT, START_TEXT, cmd_help, cmd_start, handle_text, router
+from huefy_bot.handlers import (
+    CHANCE_CURRENT_TEXT,
+    CHANCE_PRIVATE_TEXT,
+    CHANCE_SET_TEXT,
+    CHANCE_USAGE_TEXT,
+    HELP_TEXT,
+    START_TEXT,
+    chat_reply_prob,
+    cmd_chance,
+    cmd_help,
+    cmd_start,
+    handle_text,
+    router,
+)
 from huefy_bot.llm_client import LLMClient, LLMError
 
 
@@ -98,10 +111,11 @@ async def test_text_filter_rejects_commands() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clear_last_reply_at() -> None:
+def _clear_state() -> None:
     import huefy_bot.handlers as handlers_module
 
     handlers_module.last_reply_at.clear()
+    handlers_module.chat_reply_prob.clear()
 
 
 def make_settings(**overrides: object) -> BotSettings:
@@ -321,3 +335,160 @@ async def test_group_direct_mention_bypasses_cooldown(monkeypatch: pytest.Monkey
     await handle_text(make_group_message("@huefy_bot молоко"), llm, settings, bot)
 
     assert llm.chat.await_count == 2
+
+
+def make_chance_message(text: str, chat_type: str = "group", chat_id: int = -100) -> MagicMock:
+    return make_group_message(text, chat_type=chat_type, chat_id=chat_id)
+
+
+async def test_chance_shows_default_percent_in_group() -> None:
+    message = make_chance_message("/chance")
+    settings = make_settings(group_reply_prob=0.15)
+
+    await cmd_chance(message, settings)
+
+    message.answer.assert_awaited_once_with(CHANCE_CURRENT_TEXT.format(percent="15"))
+    assert chat_reply_prob == {}
+
+
+async def test_chance_shows_chat_override() -> None:
+    chat_reply_prob[-100] = 0.25
+    message = make_chance_message("/chance")
+    settings = make_settings(group_reply_prob=0.15)
+
+    await cmd_chance(message, settings)
+
+    message.answer.assert_awaited_once_with(CHANCE_CURRENT_TEXT.format(percent="25"))
+
+
+async def test_chance_sets_percent_for_chat() -> None:
+    message = make_chance_message("/chance 25")
+    settings = make_settings(group_reply_prob=0.15)
+
+    await cmd_chance(message, settings)
+
+    assert chat_reply_prob[-100] == 0.25
+    message.answer.assert_awaited_once_with(CHANCE_SET_TEXT.format(percent="25"))
+
+
+async def test_chance_set_is_per_chat() -> None:
+    first = make_chance_message("/chance 30", chat_id=-100)
+    second = make_chance_message("/chance 70", chat_id=-200)
+    settings = make_settings()
+
+    await cmd_chance(first, settings)
+    await cmd_chance(second, settings)
+
+    assert chat_reply_prob == {-100: 0.3, -200: 0.7}
+
+
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_chance_works_in_groups_and_supergroups(chat_type: str) -> None:
+    message = make_chance_message("/chance 40", chat_type=chat_type)
+
+    await cmd_chance(message, make_settings())
+
+    assert chat_reply_prob[-100] == 0.4
+    message.answer.assert_awaited_once_with(CHANCE_SET_TEXT.format(percent="40"))
+
+
+@pytest.mark.parametrize("argument", ["0", "100"])
+async def test_chance_accepts_boundary_values(argument: str) -> None:
+    message = make_chance_message(f"/chance {argument}")
+    settings = make_settings(group_reply_prob=0.15)
+
+    await cmd_chance(message, settings)
+
+    expected = float(argument) / 100
+    assert chat_reply_prob[-100] == expected
+    message.answer.assert_awaited_once_with(
+        CHANCE_SET_TEXT.format(percent=_format_percent_for_test(expected))
+    )
+
+
+def _format_percent_for_test(prob: float) -> str:
+    return f"{round(prob * 100, 2):g}"
+
+
+@pytest.mark.parametrize("argument", ["abc", "-1", "101", "1.2.3", "nan"])
+async def test_chance_rejects_invalid_argument(argument: str) -> None:
+    message = make_chance_message(f"/chance {argument}")
+    settings = make_settings()
+
+    await cmd_chance(message, settings)
+
+    message.answer.assert_awaited_once_with(CHANCE_USAGE_TEXT)
+    assert chat_reply_prob == {}
+
+
+async def test_chance_is_unavailable_in_private_chat() -> None:
+    message = make_chance_message("/chance 25", chat_type="private")
+    settings = make_settings()
+
+    await cmd_chance(message, settings)
+
+    message.answer.assert_awaited_once_with(CHANCE_PRIVATE_TEXT)
+    assert chat_reply_prob == {}
+
+
+async def test_chance_zero_disables_random_group_replies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
+    bot = make_bot(username="huefy_bot")
+    llm = make_llm("хуёлоко")
+
+    await cmd_chance(make_chance_message("/chance 0"), settings)
+
+    random_message = make_chance_message("молоко")
+    await handle_text(random_message, llm, settings, bot)
+    llm.chat.assert_not_awaited()
+
+    mentioned = make_chance_message("@huefy_bot молоко")
+    await handle_text(mentioned, llm, settings, bot)
+    llm.chat.assert_awaited_once_with("молоко")
+
+
+async def test_chance_hundred_enables_group_replies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.999)
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=0)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    await cmd_chance(make_chance_message("/chance 100"), settings)
+
+    message = make_chance_message("молоко")
+    await handle_text(message, llm, settings, bot)
+
+    llm.chat.assert_awaited_once_with("молоко")
+    message.answer.assert_awaited_once_with("хуёлоко")
+
+
+async def test_chance_override_applies_only_to_its_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    await cmd_chance(make_chance_message("/chance 0", chat_id=-100), settings)
+
+    disabled = make_chance_message("молоко", chat_id=-100)
+    await handle_text(disabled, llm, settings, bot)
+    llm.chat.assert_not_awaited()
+
+    enabled = make_chance_message("молоко", chat_id=-200)
+    await handle_text(enabled, llm, settings, bot)
+    llm.chat.assert_awaited_once_with("молоко")
+
+
+def test_help_mentions_chance_command() -> None:
+    assert "/chance" in HELP_TEXT
+
