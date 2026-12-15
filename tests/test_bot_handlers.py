@@ -382,6 +382,16 @@ async def test_chance_set_is_per_chat() -> None:
     assert chat_reply_prob == {-100: 0.3, -200: 0.7}
 
 
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_chance_works_in_groups_and_supergroups(chat_type: str) -> None:
+    message = make_chance_message("/chance 40", chat_type=chat_type)
+
+    await cmd_chance(message, make_settings())
+
+    assert chat_reply_prob[-100] == 0.4
+    message.answer.assert_awaited_once_with(CHANCE_SET_TEXT.format(percent="40"))
+
+
 @pytest.mark.parametrize("argument", ["0", "100"])
 async def test_chance_accepts_boundary_values(argument: str) -> None:
     message = make_chance_message(f"/chance {argument}")
