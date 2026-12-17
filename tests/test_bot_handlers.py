@@ -15,6 +15,7 @@ from huefy_bot.handlers import (
     MUTE_PRIVATE_TEXT,
     MUTE_SET_TEXT,
     MUTE_USAGE_TEXT,
+    SETTINGS_INFO,
     SETTINGS_PRIVATE_TEXT,
     SETTINGS_RESET_TEXT,
     SETTINGS_SET_TEXT,
@@ -362,8 +363,10 @@ async def test_settings_shows_all_defaults_in_group() -> None:
     answer = message.answer.await_args.args[0]
     for key in SETTING_KEYS:
         assert f"{key} = " in answer
-    assert "group_reply_prob = 0.15 (15%)" in answer
-    assert "Доступные ключи:" in answer
+    assert "group_reply_prob = 0.15 (15%) — по умолчанию" in answer
+    assert "изменено" not in answer
+    assert "Вероятность того, что бот сам ответит" in answer
+    assert "Изменить: /settings <ключ> <значение>" in answer
     assert chat_settings == {}
 
 
@@ -380,8 +383,9 @@ async def test_settings_shows_chat_override() -> None:
     await cmd_settings(message, make_settings(group_reply_prob=0.15))
 
     answer = message.answer.await_args.args[0]
-    assert "group_reply_prob = 0.25 (25%)" in answer
-    assert "group_cooldown_sec = 15" in answer
+    assert "group_reply_prob = 0.25 (25%) — изменено, по умолчанию 0.15 (15%)" in answer
+    assert "group_cooldown_sec = 15 — изменено, по умолчанию 60" in answer
+    assert "group_min_text_len = 5 — по умолчанию" in answer
 
 
 async def test_settings_updates_exactly_one_key() -> None:
@@ -641,6 +645,10 @@ def test_help_mentions_settings_command() -> None:
     assert "/settings" in HELP_TEXT
     assert "/chance" not in HELP_TEXT
     assert "group_reply_prob" in HELP_TEXT
+
+
+def test_settings_info_covers_all_keys() -> None:
+    assert set(SETTINGS_INFO) == set(SETTING_KEYS)
 
 
 def test_start_mentions_settings_command() -> None:

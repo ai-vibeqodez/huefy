@@ -17,7 +17,6 @@ from pydantic import SecretStr
 from huefy_bot.config import BotSettings
 from huefy_bot.llm_client import LLMClient, LLMError
 from huefy_bot.settings import (
-    SETTING_KEYS,
     ChatSettings,
     SettingsError,
     get_chat_settings,
@@ -55,28 +54,51 @@ HELP_TEXT: Final[str] = (
     "«пицца» → «хуицца», «молоко» → «хуёлоко».\n\n"
     "Просто отправь любой текст в личный или групповой чат — отвечу без тега и реплая. "
     "Команды: /start, /help, /settings, /mute [минуты], /unmute.\n\n"
-    "В группах /settings показывает настройки этого чата и доступные ключи. "
-    "/settings <ключ> <значение> меняет одну настройку, "
+    "В группах /settings показывает настройки этого чата: за что отвечает каждый ключ, "
+    "текущее значение и допустимые значения. "
+    "/settings <ключ> <значение> меняет одну настройку "
+    "(например /settings group_reply_prob 0.3), "
     "/settings reset возвращает значения по умолчанию.\n"
-    "Ключи: group_reply_prob (0..1), group_cooldown_sec, group_min_text_len, "
-    "group_max_text_len, group_min_word_len.\n"
     "/mute [минуты] усыпляет бота в этом чате (без аргумента — на 30 минут), "
     "/unmute возвращает его досрочно."
 )
 
-SETTINGS_KEYS_TEXT: Final[str] = ", ".join(SETTING_KEYS)
+# Короткая справка по каждому ключу: за что отвечает и какие значения допустимы.
+SETTINGS_INFO: Final[dict[str, str]] = {
+    "group_reply_prob": (
+        "Вероятность того, что бот сам ответит в группе. Число от 0 до 1 "
+        "(0 — выключить, 1 — отвечать всегда); можно и в процентах: "
+        "/settings group_reply_prob 20% или /settings chance 20"
+    ),
+    "group_cooldown_sec": (
+        "Пауза в секундах между ответами бота в этом чате. Целое от 0 "
+        "(0 — без паузы): /settings group_cooldown_sec 30"
+    ),
+    "group_min_text_len": (
+        "Минимальная длина сообщения (в символах), на которое бот отвечает в группе. "
+        "Целое от 0: /settings group_min_text_len 10"
+    ),
+    "group_max_text_len": (
+        "Максимальная длина сообщения (в символах). Целое от 0, "
+        "не меньше group_min_text_len: /settings group_max_text_len 200"
+    ),
+    "group_min_word_len": (
+        "Минимальная длина слова (в символах), при которой бот считает фразу "
+        "подходящей для хуефикации. Целое от 0: /settings group_min_word_len 4"
+    ),
+}
 SETTINGS_CURRENT_TEXT: Final[str] = (
     "Настройки этого чата:\n"
     "{values}\n\n"
-    "Доступные ключи: {keys}\n"
-    "Изменить: /settings <ключ> <значение>\n"
+    "Изменить: /settings <ключ> <значение> — например /settings group_cooldown_sec 30\n"
     "Сбросить: /settings reset"
 )
 SETTINGS_SET_TEXT: Final[str] = "Настройка {key} обновлена: {value}."
 SETTINGS_RESET_TEXT: Final[str] = "Настройки чата сброшены к значениям по умолчанию."
 SETTINGS_USAGE_TEXT: Final[str] = (
-    "Использование: /settings — показать настройки, "
-    "/settings <ключ> <значение> — изменить одну настройку, "
+    "Использование: /settings — показать настройки с описанием, "
+    "/settings <ключ> <значение> — изменить одну настройку "
+    "(например /settings group_reply_prob 0.3), "
     "/settings reset — вернуть значения по умолчанию."
 )
 SETTINGS_PRIVATE_TEXT: Final[str] = "Команда /settings работает только в группах."
@@ -127,13 +149,19 @@ def _format_setting_value(key: str, value: float | int) -> str:
     return str(value)
 
 
-def _format_chat_settings(settings: ChatSettings) -> str:
-    """Формирует сообщение со всеми текущими настройками чата."""
-    values = "\n".join(
-        f"{key} = {_format_setting_value(key, value)}"
-        for key, value in settings.as_dict().items()
-    )
-    return SETTINGS_CURRENT_TEXT.format(values=values, keys=SETTINGS_KEYS_TEXT)
+def _format_chat_settings(settings: ChatSettings, defaults: ChatSettings) -> str:
+    """Формирует сообщение со всеми текущими настройками чата и справкой по ним."""
+    default_values = defaults.as_dict()
+    lines: list[str] = []
+    for key, value in settings.as_dict().items():
+        default = default_values[key]
+        if value == default:
+            note = "по умолчанию"
+        else:
+            note = f"изменено, по умолчанию {_format_setting_value(key, default)}"
+        lines.append(f"{key} = {_format_setting_value(key, value)} — {note}")
+        lines.append(f"  {SETTINGS_INFO[key]}")
+    return SETTINGS_CURRENT_TEXT.format(values="\n".join(lines))
 
 
 def _command_argument(text: str) -> str | None:
@@ -240,7 +268,8 @@ async def cmd_settings(message: Message, settings: BotSettings | None = None) ->
 
     if argument is None:
         current = get_chat_settings(chat_id, settings)
-        await message.answer(_format_chat_settings(current))
+        defaults = ChatSettings.from_bot_settings(settings)
+        await message.answer(_format_chat_settings(current, defaults))
         return
 
     parts = argument.split()
