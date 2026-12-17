@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import random
 import re
 import time
@@ -17,6 +16,16 @@ from pydantic import SecretStr
 
 from huefy_bot.config import BotSettings
 from huefy_bot.llm_client import LLMClient, LLMError
+from huefy_bot.settings import (
+    SETTING_KEYS,
+    ChatSettings,
+    SettingsError,
+    get_chat_settings,
+    reset_chat_settings,
+    resolve_setting_key,
+    set_chat_setting,
+)
+from huefy_bot.settings import chat_settings as chat_settings
 from huefy_core import has_juicy_word, huefy
 
 logger = logging.getLogger(__name__)
@@ -24,9 +33,6 @@ logger = logging.getLogger(__name__)
 router = Router(name="huefy")
 
 last_reply_at: dict[int, float] = {}
-
-# Переопределения вероятности ответа по chat_id (диапазон 0.0..1.0).
-chat_reply_prob: dict[int, float] = {}
 
 # До какого момента (time.monotonic) бот молчит в чате: chat_id -> monotonic.
 muted_until: dict[int, float] = {}
@@ -41,24 +47,39 @@ START_TEXT: Final[str] = (
     "Привет! Я huefy-бот.\n\n"
     "Отправь мне слово или фразу — верну хуефицированный вариант. "
     "Работаю в личных и групповых чатах без упоминания и реплая.\n\n"
-    "Подробнее: /help"
+    "В группах настройки бота меняются командой /settings. Подробнее: /help"
 )
 
 HELP_TEXT: Final[str] = (
     "huefy превращает русское слово или фразу в шуточную форму по первой гласной: "
     "«пицца» → «хуицца», «молоко» → «хуёлоко».\n\n"
     "Просто отправь любой текст в личный или групповой чат — отвечу без тега и реплая. "
-    "Команды: /start, /help, /chance [0..100], /mute [минуты], /unmute.\n\n"
-    "В группах /chance 25 задаёт вероятность случайного ответа (25%), "
-    "/chance без аргумента покажет текущее значение.\n"
+    "Команды: /start, /help, /settings, /mute [минуты], /unmute.\n\n"
+    "В группах /settings показывает настройки этого чата и доступные ключи. "
+    "/settings <ключ> <значение> меняет одну настройку, "
+    "/settings reset возвращает значения по умолчанию.\n"
+    "Ключи: group_reply_prob (0..1), group_cooldown_sec, group_min_text_len, "
+    "group_max_text_len, group_min_word_len.\n"
     "/mute [минуты] усыпляет бота в этом чате (без аргумента — на 30 минут), "
     "/unmute возвращает его досрочно."
 )
 
-CHANCE_CURRENT_TEXT: Final[str] = "Текущий шанс ответа: {percent}%"
-CHANCE_SET_TEXT: Final[str] = "Шанс ответа в этом чате: {percent}%"
-CHANCE_USAGE_TEXT: Final[str] = "Укажи число от 0 до 100, например: /chance 15."
-CHANCE_PRIVATE_TEXT: Final[str] = "Команда /chance работает только в группах."
+SETTINGS_KEYS_TEXT: Final[str] = ", ".join(SETTING_KEYS)
+SETTINGS_CURRENT_TEXT: Final[str] = (
+    "Настройки этого чата:\n"
+    "{values}\n\n"
+    "Доступные ключи: {keys}\n"
+    "Изменить: /settings <ключ> <значение>\n"
+    "Сбросить: /settings reset"
+)
+SETTINGS_SET_TEXT: Final[str] = "Настройка {key} обновлена: {value}."
+SETTINGS_RESET_TEXT: Final[str] = "Настройки чата сброшены к значениям по умолчанию."
+SETTINGS_USAGE_TEXT: Final[str] = (
+    "Использование: /settings — показать настройки, "
+    "/settings <ключ> <значение> — изменить одну настройку, "
+    "/settings reset — вернуть значения по умолчанию."
+)
+SETTINGS_PRIVATE_TEXT: Final[str] = "Команда /settings работает только в группах."
 
 MUTE_SET_TEXT: Final[str] = "Молчу на {minutes} мин. Вернуть меня — /unmute."
 MUTE_USAGE_TEXT: Final[str] = "Укажи количество минут от 1 до 1440, например: /mute 15."
@@ -93,25 +114,26 @@ def _is_group(message: Message) -> bool:
     return getattr(chat, "type", None) in {"group", "supergroup"}
 
 
-def _reply_prob(message: Message, settings: BotSettings) -> float:
-    """Возвращает вероятность ответа для чата: переопределение или дефолт."""
-    return chat_reply_prob.get(message.chat.id, settings.group_reply_prob)
-
-
 def _format_percent(prob: float) -> str:
     """Форматирует вероятность 0.0..1.0 как процент без лишних нулей."""
     return f"{round(prob * 100, 2):g}"
 
 
-def _parse_percent(raw: str) -> float | None:
-    """Разбирает процент из аргумента команды; None, если значение невалидно."""
-    try:
-        value = float(raw)
-    except ValueError:
-        return None
-    if not math.isfinite(value) or not 0.0 <= value <= 100.0:
-        return None
-    return value
+def _format_setting_value(key: str, value: float | int) -> str:
+    """Форматирует значение настройки для вывода в чат."""
+    if key == "group_reply_prob":
+        probability = float(value)
+        return f"{probability:g} ({_format_percent(probability)}%)"
+    return str(value)
+
+
+def _format_chat_settings(settings: ChatSettings) -> str:
+    """Формирует сообщение со всеми текущими настройками чата."""
+    values = "\n".join(
+        f"{key} = {_format_setting_value(key, value)}"
+        for key, value in settings.as_dict().items()
+    )
+    return SETTINGS_CURRENT_TEXT.format(values=values, keys=SETTINGS_KEYS_TEXT)
 
 
 def _command_argument(text: str) -> str | None:
@@ -166,7 +188,7 @@ async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple
     return direct, text
 
 
-def _should_answer_in_group(message: Message, text: str, settings: BotSettings) -> bool:
+def _should_answer_in_group(message: Message, text: str, settings: ChatSettings) -> bool:
     """Применяет базовые фильтры, морфологический отбор, кулдаун и вероятность."""
     if len(text) < settings.group_min_text_len or len(text) > settings.group_max_text_len:
         return False
@@ -184,7 +206,7 @@ def _should_answer_in_group(message: Message, text: str, settings: BotSettings) 
     if previous is not None and now - previous < settings.group_cooldown_sec:
         return False
 
-    if random.random() >= _reply_prob(message, settings):
+    if random.random() >= settings.group_reply_prob:
         return False
 
     last_reply_at[chat_id] = now
@@ -203,11 +225,11 @@ async def cmd_help(message: Message) -> None:
     await message.answer(HELP_TEXT)
 
 
-@router.message(Command("chance"))
-async def cmd_chance(message: Message, settings: BotSettings | None = None) -> None:
-    """Показывает или меняет вероятность случайного ответа в групповом чате."""
+@router.message(Command("settings"))
+async def cmd_settings(message: Message, settings: BotSettings | None = None) -> None:
+    """Показывает, меняет или сбрасывает настройки текущего группового чата."""
     if not _is_group(message):
-        await message.answer(CHANCE_PRIVATE_TEXT)
+        await message.answer(SETTINGS_PRIVATE_TEXT)
         return
 
     if settings is None:
@@ -217,17 +239,42 @@ async def cmd_chance(message: Message, settings: BotSettings | None = None) -> N
     argument = _command_argument(message.text or "")
 
     if argument is None:
-        current = chat_reply_prob.get(chat_id, settings.group_reply_prob)
-        await message.answer(CHANCE_CURRENT_TEXT.format(percent=_format_percent(current)))
+        current = get_chat_settings(chat_id, settings)
+        await message.answer(_format_chat_settings(current))
         return
 
-    percent = _parse_percent(argument)
-    if percent is None:
-        await message.answer(CHANCE_USAGE_TEXT)
+    parts = argument.split()
+    if len(parts) == 1:
+        if parts[0].lower() == "reset":
+            reset_chat_settings(chat_id)
+            await message.answer(SETTINGS_RESET_TEXT)
+            return
+        await message.answer(SETTINGS_USAGE_TEXT)
         return
 
-    chat_reply_prob[chat_id] = percent / 100
-    await message.answer(CHANCE_SET_TEXT.format(percent=_format_percent(percent / 100)))
+    if len(parts) != 2:
+        await message.answer(SETTINGS_USAGE_TEXT)
+        return
+
+    key, raw_value = parts
+    if key.lower() == "reset":
+        await message.answer(SETTINGS_USAGE_TEXT)
+        return
+
+    try:
+        updated = set_chat_setting(chat_id, key, raw_value, settings)
+        canonical = resolve_setting_key(key)
+    except SettingsError as exc:
+        await message.answer(str(exc))
+        return
+
+    value = updated.as_dict()[canonical]
+    await message.answer(
+        SETTINGS_SET_TEXT.format(
+            key=canonical,
+            value=_format_setting_value(canonical, value),
+        )
+    )
 
 
 @router.message(Command("mute"))
@@ -284,7 +331,8 @@ async def handle_text(
         if _is_muted(message):
             return
         direct, text = await _direct_address(message, bot, text)
-        if not direct and not _should_answer_in_group(message, text, settings):
+        chat_config = get_chat_settings(message.chat.id, settings)
+        if not direct and not _should_answer_in_group(message, text, chat_config):
             return
 
     try:

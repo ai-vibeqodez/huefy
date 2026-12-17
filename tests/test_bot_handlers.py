@@ -11,21 +11,21 @@ from aiogram.types import Chat, Message, User
 
 from huefy_bot.config import BotSettings
 from huefy_bot.handlers import (
-    CHANCE_CURRENT_TEXT,
-    CHANCE_PRIVATE_TEXT,
-    CHANCE_SET_TEXT,
-    CHANCE_USAGE_TEXT,
     HELP_TEXT,
     MUTE_PRIVATE_TEXT,
     MUTE_SET_TEXT,
     MUTE_USAGE_TEXT,
+    SETTINGS_PRIVATE_TEXT,
+    SETTINGS_RESET_TEXT,
+    SETTINGS_SET_TEXT,
+    SETTINGS_USAGE_TEXT,
     START_TEXT,
     UNMUTE_PRIVATE_TEXT,
     UNMUTE_TEXT,
-    chat_reply_prob,
-    cmd_chance,
+    chat_settings,
     cmd_help,
     cmd_mute,
+    cmd_settings,
     cmd_start,
     cmd_unmute,
     handle_text,
@@ -33,6 +33,7 @@ from huefy_bot.handlers import (
     router,
 )
 from huefy_bot.llm_client import LLMClient, LLMError
+from huefy_bot.settings import SETTING_KEYS, ChatSettings
 
 
 def make_message(text: str) -> MagicMock:
@@ -123,7 +124,7 @@ def _clear_state() -> None:
     import huefy_bot.handlers as handlers_module
 
     handlers_module.last_reply_at.clear()
-    handlers_module.chat_reply_prob.clear()
+    handlers_module.chat_settings.clear()
     handlers_module.muted_until.clear()
 
 
@@ -346,101 +347,210 @@ async def test_group_direct_mention_bypasses_cooldown(monkeypatch: pytest.Monkey
     assert llm.chat.await_count == 2
 
 
-def make_chance_message(text: str, chat_type: str = "group", chat_id: int = -100) -> MagicMock:
+def make_settings_message(
+    text: str, chat_type: str = "group", chat_id: int = -100
+) -> MagicMock:
     return make_group_message(text, chat_type=chat_type, chat_id=chat_id)
 
 
-async def test_chance_shows_default_percent_in_group() -> None:
-    message = make_chance_message("/chance")
+async def test_settings_shows_all_defaults_in_group() -> None:
+    message = make_settings_message("/settings")
     settings = make_settings(group_reply_prob=0.15)
 
-    await cmd_chance(message, settings)
+    await cmd_settings(message, settings)
 
-    message.answer.assert_awaited_once_with(CHANCE_CURRENT_TEXT.format(percent="15"))
-    assert chat_reply_prob == {}
-
-
-async def test_chance_shows_chat_override() -> None:
-    chat_reply_prob[-100] = 0.25
-    message = make_chance_message("/chance")
-    settings = make_settings(group_reply_prob=0.15)
-
-    await cmd_chance(message, settings)
-
-    message.answer.assert_awaited_once_with(CHANCE_CURRENT_TEXT.format(percent="25"))
+    answer = message.answer.await_args.args[0]
+    for key in SETTING_KEYS:
+        assert f"{key} = " in answer
+    assert "group_reply_prob = 0.15 (15%)" in answer
+    assert "Доступные ключи:" in answer
+    assert chat_settings == {}
 
 
-async def test_chance_sets_percent_for_chat() -> None:
-    message = make_chance_message("/chance 25")
-    settings = make_settings(group_reply_prob=0.15)
+async def test_settings_shows_chat_override() -> None:
+    chat_settings[-100] = ChatSettings(
+        group_reply_prob=0.25,
+        group_cooldown_sec=15,
+        group_min_text_len=5,
+        group_max_text_len=120,
+        group_min_word_len=6,
+    )
+    message = make_settings_message("/settings")
 
-    await cmd_chance(message, settings)
+    await cmd_settings(message, make_settings(group_reply_prob=0.15))
 
-    assert chat_reply_prob[-100] == 0.25
-    message.answer.assert_awaited_once_with(CHANCE_SET_TEXT.format(percent="25"))
-
-
-async def test_chance_set_is_per_chat() -> None:
-    first = make_chance_message("/chance 30", chat_id=-100)
-    second = make_chance_message("/chance 70", chat_id=-200)
-    settings = make_settings()
-
-    await cmd_chance(first, settings)
-    await cmd_chance(second, settings)
-
-    assert chat_reply_prob == {-100: 0.3, -200: 0.7}
+    answer = message.answer.await_args.args[0]
+    assert "group_reply_prob = 0.25 (25%)" in answer
+    assert "group_cooldown_sec = 15" in answer
 
 
-@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
-async def test_chance_works_in_groups_and_supergroups(chat_type: str) -> None:
-    message = make_chance_message("/chance 40", chat_type=chat_type)
+async def test_settings_updates_exactly_one_key() -> None:
+    message = make_settings_message("/settings group_cooldown_sec 30")
 
-    await cmd_chance(message, make_settings())
+    await cmd_settings(message, make_settings())
 
-    assert chat_reply_prob[-100] == 0.4
-    message.answer.assert_awaited_once_with(CHANCE_SET_TEXT.format(percent="40"))
-
-
-@pytest.mark.parametrize("argument", ["0", "100"])
-async def test_chance_accepts_boundary_values(argument: str) -> None:
-    message = make_chance_message(f"/chance {argument}")
-    settings = make_settings(group_reply_prob=0.15)
-
-    await cmd_chance(message, settings)
-
-    expected = float(argument) / 100
-    assert chat_reply_prob[-100] == expected
+    assert chat_settings[-100] == ChatSettings(
+        group_reply_prob=1.0,
+        group_cooldown_sec=30,
+        group_min_text_len=5,
+        group_max_text_len=120,
+        group_min_word_len=6,
+    )
     message.answer.assert_awaited_once_with(
-        CHANCE_SET_TEXT.format(percent=_format_percent_for_test(expected))
+        SETTINGS_SET_TEXT.format(key="group_cooldown_sec", value="30")
     )
 
 
-def _format_percent_for_test(prob: float) -> str:
-    return f"{round(prob * 100, 2):g}"
+@pytest.mark.parametrize(
+    ("command", "attribute", "expected"),
+    [
+        ("/settings group_reply_prob 0.25", "group_reply_prob", 0.25),
+        ("/settings chance 25", "group_reply_prob", 0.25),
+        ("/settings group_reply_prob 25%", "group_reply_prob", 0.25),
+        ("/settings group_cooldown_sec 0", "group_cooldown_sec", 0),
+        ("/settings group_min_text_len 1", "group_min_text_len", 1),
+        ("/settings group_max_text_len 500", "group_max_text_len", 500),
+        ("/settings group_min_word_len 2", "group_min_word_len", 2),
+    ],
+)
+async def test_settings_accepts_valid_values(
+    command: str, attribute: str, expected: float | int
+) -> None:
+    message = make_settings_message(command)
+
+    await cmd_settings(message, make_settings())
+
+    stored = chat_settings[-100]
+    assert getattr(stored, attribute) == expected
+    message.answer.assert_awaited_once()
 
 
-@pytest.mark.parametrize("argument", ["abc", "-1", "101", "1.2.3", "nan"])
-async def test_chance_rejects_invalid_argument(argument: str) -> None:
-    message = make_chance_message(f"/chance {argument}")
+@pytest.mark.parametrize(
+    ("command", "fragment"),
+    [
+        ("/settings group_reply_prob 1.5", "от 0 до 1"),
+        ("/settings group_reply_prob -0.1", "от 0 до 1"),
+        ("/settings chance 101", "от 0 до 100"),
+        ("/settings chance -1", "от 0 до 100"),
+        ("/settings group_cooldown_sec -1", "не меньше 0"),
+        ("/settings group_min_text_len abc", "целое число"),
+        ("/settings group_max_text_len 1.5", "целое число"),
+    ],
+)
+async def test_settings_rejects_invalid_values(command: str, fragment: str) -> None:
+    message = make_settings_message(command)
+
+    await cmd_settings(message, make_settings())
+
+    answer = message.answer.await_args.args[0]
+    assert fragment in answer
+    assert chat_settings == {}
+
+
+async def test_settings_rejects_unknown_key() -> None:
+    message = make_settings_message("/settings unknown_key 1")
+
+    await cmd_settings(message, make_settings())
+
+    answer = message.answer.await_args.args[0]
+    assert "Неизвестная настройка" in answer
+    assert chat_settings == {}
+
+
+async def test_settings_validates_min_not_greater_than_max() -> None:
+    message = make_settings_message("/settings group_min_text_len 200")
+
+    await cmd_settings(message, make_settings(group_max_text_len=120))
+
+    answer = message.answer.await_args.args[0]
+    assert "не может быть больше максимальной" in answer
+    assert chat_settings == {}
+
+
+async def test_settings_validates_max_not_less_than_min() -> None:
+    message = make_settings_message("/settings group_max_text_len 2")
+
+    await cmd_settings(message, make_settings(group_min_text_len=5))
+
+    answer = message.answer.await_args.args[0]
+    assert "не может быть больше максимальной" in answer
+    assert chat_settings == {}
+
+
+async def test_settings_rejects_extra_arguments() -> None:
+    message = make_settings_message("/settings group_cooldown_sec 30 40")
+
+    await cmd_settings(message, make_settings())
+
+    message.answer.assert_awaited_once_with(SETTINGS_USAGE_TEXT)
+    assert chat_settings == {}
+
+
+async def test_settings_rejects_missing_value() -> None:
+    message = make_settings_message("/settings group_cooldown_sec")
+
+    await cmd_settings(message, make_settings())
+
+    message.answer.assert_awaited_once_with(SETTINGS_USAGE_TEXT)
+    assert chat_settings == {}
+
+
+async def test_settings_set_is_per_chat() -> None:
+    first = make_settings_message("/settings group_cooldown_sec 30", chat_id=-100)
+    second = make_settings_message("/settings group_cooldown_sec 70", chat_id=-200)
     settings = make_settings()
 
-    await cmd_chance(message, settings)
+    await cmd_settings(first, settings)
+    await cmd_settings(second, settings)
 
-    message.answer.assert_awaited_once_with(CHANCE_USAGE_TEXT)
-    assert chat_reply_prob == {}
-
-
-async def test_chance_is_unavailable_in_private_chat() -> None:
-    message = make_chance_message("/chance 25", chat_type="private")
-    settings = make_settings()
-
-    await cmd_chance(message, settings)
-
-    message.answer.assert_awaited_once_with(CHANCE_PRIVATE_TEXT)
-    assert chat_reply_prob == {}
+    assert chat_settings[-100].group_cooldown_sec == 30
+    assert chat_settings[-200].group_cooldown_sec == 70
 
 
-async def test_chance_zero_disables_random_group_replies(
+@pytest.mark.parametrize("chat_type", ["group", "supergroup"])
+async def test_settings_works_in_groups_and_supergroups(chat_type: str) -> None:
+    message = make_settings_message(
+        "/settings chance 40", chat_type=chat_type
+    )
+
+    await cmd_settings(message, make_settings())
+
+    assert chat_settings[-100].group_reply_prob == 0.4
+
+
+async def test_settings_reset_restores_defaults() -> None:
+    settings = make_settings(group_reply_prob=0.15)
+    await cmd_settings(
+        make_settings_message("/settings group_cooldown_sec 30"), settings
+    )
+    assert chat_settings
+
+    message = make_settings_message("/settings reset")
+    await cmd_settings(message, settings)
+
+    assert chat_settings == {}
+    message.answer.assert_awaited_once_with(SETTINGS_RESET_TEXT)
+
+
+async def test_settings_reset_without_overrides_is_harmless() -> None:
+    message = make_settings_message("/settings reset")
+
+    await cmd_settings(message, make_settings())
+
+    assert chat_settings == {}
+    message.answer.assert_awaited_once_with(SETTINGS_RESET_TEXT)
+
+
+async def test_settings_is_unavailable_in_private_chat() -> None:
+    message = make_settings_message("/settings chance 25", chat_type="private")
+
+    await cmd_settings(message, make_settings())
+
+    message.answer.assert_awaited_once_with(SETTINGS_PRIVATE_TEXT)
+    assert chat_settings == {}
+
+
+async def test_settings_zero_disables_random_group_replies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
@@ -449,18 +559,18 @@ async def test_chance_zero_disables_random_group_replies(
     bot = make_bot(username="huefy_bot")
     llm = make_llm("хуёлоко")
 
-    await cmd_chance(make_chance_message("/chance 0"), settings)
+    await cmd_settings(make_settings_message("/settings chance 0"), settings)
 
-    random_message = make_chance_message("молоко")
+    random_message = make_settings_message("молоко")
     await handle_text(random_message, llm, settings, bot)
     llm.chat.assert_not_awaited()
 
-    mentioned = make_chance_message("@huefy_bot молоко")
+    mentioned = make_settings_message("@huefy_bot молоко")
     await handle_text(mentioned, llm, settings, bot)
     llm.chat.assert_awaited_once_with("молоко")
 
 
-async def test_chance_hundred_enables_group_replies(
+async def test_settings_hundred_enables_group_replies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
@@ -469,16 +579,16 @@ async def test_chance_hundred_enables_group_replies(
     bot = make_bot()
     llm = make_llm("хуёлоко")
 
-    await cmd_chance(make_chance_message("/chance 100"), settings)
+    await cmd_settings(make_settings_message("/settings chance 100"), settings)
 
-    message = make_chance_message("молоко")
+    message = make_settings_message("молоко")
     await handle_text(message, llm, settings, bot)
 
     llm.chat.assert_awaited_once_with("молоко")
     message.answer.assert_awaited_once_with("хуёлоко")
 
 
-async def test_chance_override_applies_only_to_its_chat(
+async def test_settings_override_applies_only_to_its_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
@@ -487,19 +597,54 @@ async def test_chance_override_applies_only_to_its_chat(
     bot = make_bot()
     llm = make_llm("хуёлоко")
 
-    await cmd_chance(make_chance_message("/chance 0", chat_id=-100), settings)
+    await cmd_settings(
+        make_settings_message("/settings chance 0", chat_id=-100), settings
+    )
 
-    disabled = make_chance_message("молоко", chat_id=-100)
+    disabled = make_settings_message("молоко", chat_id=-100)
     await handle_text(disabled, llm, settings, bot)
     llm.chat.assert_not_awaited()
 
-    enabled = make_chance_message("молоко", chat_id=-200)
+    enabled = make_settings_message("молоко", chat_id=-200)
     await handle_text(enabled, llm, settings, bot)
     llm.chat.assert_awaited_once_with("молоко")
 
 
-def test_help_mentions_chance_command() -> None:
-    assert "/chance" in HELP_TEXT
+async def test_settings_are_used_by_group_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(
+        group_reply_prob=1.0,
+        group_cooldown_sec=0,
+        group_max_text_len=10,
+        group_min_word_len=100,
+    )
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    await cmd_settings(
+        make_settings_message("/settings group_max_text_len 20"), settings
+    )
+    await cmd_settings(
+        make_settings_message("/settings group_min_word_len 6"), settings
+    )
+
+    message = make_settings_message("молоко")
+    await handle_text(message, llm, settings, bot)
+
+    llm.chat.assert_awaited_once_with("молоко")
+
+
+def test_help_mentions_settings_command() -> None:
+    assert "/settings" in HELP_TEXT
+    assert "/chance" not in HELP_TEXT
+    assert "group_reply_prob" in HELP_TEXT
+
+
+def test_start_mentions_settings_command() -> None:
+    assert "/settings" in START_TEXT
 
 
 def test_help_mentions_mute_commands() -> None:
