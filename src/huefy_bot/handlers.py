@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import Final
 
 from aiogram import Bot, F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, ReplyParameters
 from pydantic import SecretStr
@@ -44,6 +45,9 @@ LINK_MARKERS: Final[tuple[str, ...]] = ("http://", "https://", "t.me/")
 
 # Слова исходного сообщения и ответа бота, состоящие из кириллицы.
 SOURCE_WORD_RE: Final[re.Pattern[str]] = re.compile(r"[а-яё]+", re.IGNORECASE)
+
+# Максимальная длина текста одного сообщения Telegram (лимит sendMessage).
+TELEGRAM_MAX_TEXT: Final[int] = 4096
 
 # Префикс, который huefy добавляет к преобразованному слову.
 HUEFY_PREFIX: Final[str] = "ху"
@@ -118,9 +122,9 @@ UNMUTE_PRIVATE_TEXT: Final[str] = "Команда /unmute работает то�
 
 
 def _local_huefy(text: str) -> str:
-    """Резервное преобразование без LLM: хуефицирует последнее слово фразы."""
-    words = text.split()
-    return huefy(words[-1] if words else text)
+    """Резервное преобразование без LLM: хуефицирует самое длинное слово фразы."""
+    words = SOURCE_WORD_RE.findall(text)
+    return huefy(max(words, key=len) if words else text)
 
 
 def _match_source_word(message_text: str, answer: str) -> str | None:
@@ -446,7 +450,12 @@ async def handle_text(
         logger.warning("LLM недоступен, использую локальное преобразование", exc_info=True)
         answer = _local_huefy(text)
 
-    if _is_group(message):
-        await _answer_with_quote(message, text, answer)
-    else:
-        await message.answer(answer)
+    answer = answer[:TELEGRAM_MAX_TEXT]
+
+    try:
+        if _is_group(message):
+            await _answer_with_quote(message, text, answer)
+        else:
+            await message.answer(answer)
+    except (OSError, TelegramAPIError):
+        logger.exception("Не удалось отправить ответ в чат %s", message.chat.id)
