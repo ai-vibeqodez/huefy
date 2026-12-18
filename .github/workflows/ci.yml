@@ -19,14 +19,5 @@ jobs:
           uv python install 3.12
           uv sync --frozen --package huefy --package huefy-core --package huefy-bot
 
-      - name: Ruff
-        run: uv run --no-sync ruff check src tests
-
-      - name: Mypy
-        run: uv run --no-sync mypy
-
-      - name: Import contracts
-        run: PYTHONPATH=src uv run --no-sync lint-imports
-
-      - name: Pytest
-        run: uv run --no-sync pytest
+      - name: Checks
+        run: ./test.sh

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import random
@@ -161,8 +162,24 @@ class PhraseGenerator:
         ]
 
 
+def dataset_meta_path(output_path: Path) -> Path:
+    """Возвращает путь к sidecar-файлу с метаданными датасета.
+
+    Args:
+        output_path: Путь к JSONL-файлу датасета.
+
+    Returns:
+        Путь вида ``train.meta.json`` рядом с ``train.jsonl``.
+    """
+    return output_path.with_suffix(".meta.json")
+
+
 def generate_dataset(config: DatasetConfig) -> Path:
-    """Генерирует датасет и сохраняет его в JSONL-файл.
+    """Генерирует датасет и сохраняет его в JSONL-файл с sidecar-метаданными.
+
+    Рядом с JSONL пишется ``<stem>.meta.json`` с версией ``huefy_core``,
+    seed, ``samples_per_task``, числом примеров и sha256 JSONL-файла.
+    Сам JSONL остаётся построчным форматом ChatML без служебных строк.
 
     Args:
         config: Параметры генерации.
@@ -170,6 +187,8 @@ def generate_dataset(config: DatasetConfig) -> Path:
     Returns:
         Путь к сохранённому файлу.
     """
+    from huefy_core import __version__ as core_version
+
     generator = PhraseGenerator(rng=random.Random(config.seed))
     samples = generator.build_dataset(config.samples_per_task)
 
@@ -178,5 +197,19 @@ def generate_dataset(config: DatasetConfig) -> Path:
         for sample in samples:
             f.write(json.dumps(sample, ensure_ascii=False) + "\n")
 
+    meta = {
+        "huefy_core_version": core_version,
+        "seed": config.seed,
+        "samples_per_task": config.samples_per_task,
+        "samples": len(samples),
+        "sha256": hashlib.sha256(config.output_path.read_bytes()).hexdigest(),
+    }
+    meta_path = dataset_meta_path(config.output_path)
+    meta_path.write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     logger.info("Сгенерировано %d примеров -> %s", len(samples), config.output_path)
+    logger.info("Метаданные датасета -> %s", meta_path)
     return config.output_path

@@ -14,6 +14,9 @@ def test_cli_dataset_command(tmp_path: Path) -> None:
     assert main(["dataset", "-o", str(out), "-n", "2", "--seed", "1"]) == 0
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 4
+    meta = json.loads((tmp_path / "train.meta.json").read_text(encoding="utf-8"))
+    assert meta["samples"] == 4
+    assert meta["seed"] == 1
 
 
 def test_cli_dataset_defaults_parse() -> None:
