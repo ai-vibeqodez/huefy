@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Chat, Message, ReplyParameters, User
 
 from huefy_bot.config import BotSettings
@@ -15,6 +16,7 @@ from huefy_bot.handlers import (
     MUTE_PRIVATE_TEXT,
     MUTE_SET_TEXT,
     MUTE_USAGE_TEXT,
+    NO_RIGHTS_TEXT,
     SETTINGS_INFO,
     SETTINGS_PRIVATE_TEXT,
     SETTINGS_RESET_TEXT,
@@ -162,6 +164,8 @@ def make_group_message(
     message.chat = MagicMock()
     message.chat.type = chat_type
     message.chat.id = chat_id
+    message.from_user = MagicMock()
+    message.from_user.id = 100
     if reply_to_user_id is None:
         message.reply_to_message = None
     else:
@@ -183,6 +187,20 @@ def make_bot(bot_id: int = 42, username: str = "huefy_bot") -> MagicMock:
 def make_real_bot(bot_id: int = 42, username: str = "huefy_bot") -> Bot:
     bot = Bot(token="42:TEST_TOKEN")
     bot._me = User(id=bot_id, is_bot=True, first_name="Huefy", username=username)
+    return bot
+
+
+def make_rights_bot(
+    status: str | None = "administrator",
+    error: TelegramAPIError | None = None,
+) -> MagicMock:
+    bot = MagicMock(spec=Bot)
+    if error is not None:
+        bot.get_chat_member = AsyncMock(side_effect=error)
+    else:
+        member = MagicMock()
+        member.status = status
+        bot.get_chat_member = AsyncMock(return_value=member)
     return bot
 
 
@@ -493,7 +511,7 @@ async def test_settings_shows_all_defaults_in_group() -> None:
     message = make_settings_message("/settings")
     settings = make_settings(group_reply_prob=0.15)
 
-    await cmd_settings(message, settings)
+    await cmd_settings(message, settings, make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     for key in SETTING_KEYS:
@@ -515,7 +533,7 @@ async def test_settings_shows_chat_override() -> None:
     )
     message = make_settings_message("/settings")
 
-    await cmd_settings(message, make_settings(group_reply_prob=0.15))
+    await cmd_settings(message, make_settings(group_reply_prob=0.15), make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     assert "group_reply_prob = 0.25 (25%) — изменено, по умолчанию 0.15 (15%)" in answer
@@ -526,7 +544,7 @@ async def test_settings_shows_chat_override() -> None:
 async def test_settings_updates_exactly_one_key() -> None:
     message = make_settings_message("/settings group_cooldown_sec 30")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     assert chat_settings[-100] == ChatSettings(
         group_reply_prob=1.0,
@@ -557,7 +575,7 @@ async def test_settings_accepts_valid_values(
 ) -> None:
     message = make_settings_message(command)
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     stored = chat_settings[-100]
     assert getattr(stored, attribute) == expected
@@ -579,7 +597,7 @@ async def test_settings_accepts_valid_values(
 async def test_settings_rejects_invalid_values(command: str, fragment: str) -> None:
     message = make_settings_message(command)
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     assert fragment in answer
@@ -589,7 +607,7 @@ async def test_settings_rejects_invalid_values(command: str, fragment: str) -> N
 async def test_settings_rejects_unknown_key() -> None:
     message = make_settings_message("/settings unknown_key 1")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     assert "Неизвестная настройка" in answer
@@ -599,7 +617,7 @@ async def test_settings_rejects_unknown_key() -> None:
 async def test_settings_validates_min_not_greater_than_max() -> None:
     message = make_settings_message("/settings group_min_text_len 200")
 
-    await cmd_settings(message, make_settings(group_max_text_len=120))
+    await cmd_settings(message, make_settings(group_max_text_len=120), make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     assert "не может быть больше максимальной" in answer
@@ -609,7 +627,7 @@ async def test_settings_validates_min_not_greater_than_max() -> None:
 async def test_settings_validates_max_not_less_than_min() -> None:
     message = make_settings_message("/settings group_max_text_len 2")
 
-    await cmd_settings(message, make_settings(group_min_text_len=5))
+    await cmd_settings(message, make_settings(group_min_text_len=5), make_rights_bot())
 
     answer = message.answer.await_args.args[0]
     assert "не может быть больше максимальной" in answer
@@ -619,7 +637,7 @@ async def test_settings_validates_max_not_less_than_min() -> None:
 async def test_settings_rejects_extra_arguments() -> None:
     message = make_settings_message("/settings group_cooldown_sec 30 40")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     message.answer.assert_awaited_once_with(SETTINGS_USAGE_TEXT)
     assert chat_settings == {}
@@ -628,7 +646,7 @@ async def test_settings_rejects_extra_arguments() -> None:
 async def test_settings_rejects_missing_value() -> None:
     message = make_settings_message("/settings group_cooldown_sec")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     message.answer.assert_awaited_once_with(SETTINGS_USAGE_TEXT)
     assert chat_settings == {}
@@ -639,8 +657,8 @@ async def test_settings_set_is_per_chat() -> None:
     second = make_settings_message("/settings group_cooldown_sec 70", chat_id=-200)
     settings = make_settings()
 
-    await cmd_settings(first, settings)
-    await cmd_settings(second, settings)
+    await cmd_settings(first, settings, make_rights_bot())
+    await cmd_settings(second, settings, make_rights_bot())
 
     assert chat_settings[-100].group_cooldown_sec == 30
     assert chat_settings[-200].group_cooldown_sec == 70
@@ -652,7 +670,7 @@ async def test_settings_works_in_groups_and_supergroups(chat_type: str) -> None:
         "/settings chance 40", chat_type=chat_type
     )
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     assert chat_settings[-100].group_reply_prob == 0.4
 
@@ -660,12 +678,14 @@ async def test_settings_works_in_groups_and_supergroups(chat_type: str) -> None:
 async def test_settings_reset_restores_defaults() -> None:
     settings = make_settings(group_reply_prob=0.15)
     await cmd_settings(
-        make_settings_message("/settings group_cooldown_sec 30"), settings
+        make_settings_message("/settings group_cooldown_sec 30"),
+        settings,
+        make_rights_bot(),
     )
     assert chat_settings
 
     message = make_settings_message("/settings reset")
-    await cmd_settings(message, settings)
+    await cmd_settings(message, settings, make_rights_bot())
 
     assert chat_settings == {}
     message.answer.assert_awaited_once_with(SETTINGS_RESET_TEXT)
@@ -674,7 +694,7 @@ async def test_settings_reset_restores_defaults() -> None:
 async def test_settings_reset_without_overrides_is_harmless() -> None:
     message = make_settings_message("/settings reset")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     assert chat_settings == {}
     message.answer.assert_awaited_once_with(SETTINGS_RESET_TEXT)
@@ -683,7 +703,7 @@ async def test_settings_reset_without_overrides_is_harmless() -> None:
 async def test_settings_is_unavailable_in_private_chat() -> None:
     message = make_settings_message("/settings chance 25", chat_type="private")
 
-    await cmd_settings(message, make_settings())
+    await cmd_settings(message, make_settings(), make_rights_bot())
 
     message.answer.assert_awaited_once_with(SETTINGS_PRIVATE_TEXT)
     assert chat_settings == {}
@@ -698,7 +718,7 @@ async def test_settings_zero_disables_random_group_replies(
     bot = make_bot(username="huefy_bot")
     llm = make_llm("хуёлоко")
 
-    await cmd_settings(make_settings_message("/settings chance 0"), settings)
+    await cmd_settings(make_settings_message("/settings chance 0"), settings, make_rights_bot())
 
     random_message = make_settings_message("молоко")
     await handle_text(random_message, llm, settings, bot)
@@ -718,7 +738,7 @@ async def test_settings_hundred_enables_group_replies(
     bot = make_bot()
     llm = make_llm("хуёлоко")
 
-    await cmd_settings(make_settings_message("/settings chance 100"), settings)
+    await cmd_settings(make_settings_message("/settings chance 100"), settings, make_rights_bot())
 
     message = make_settings_message("молоко")
     await handle_text(message, llm, settings, bot)
@@ -739,7 +759,9 @@ async def test_settings_override_applies_only_to_its_chat(
     llm = make_llm("хуёлоко")
 
     await cmd_settings(
-        make_settings_message("/settings chance 0", chat_id=-100), settings
+        make_settings_message("/settings chance 0", chat_id=-100),
+        settings,
+        make_rights_bot(),
     )
 
     disabled = make_settings_message("молоко", chat_id=-100)
@@ -766,10 +788,14 @@ async def test_settings_are_used_by_group_filters(
     llm = make_llm("хуёлоко")
 
     await cmd_settings(
-        make_settings_message("/settings group_max_text_len 20"), settings
+        make_settings_message("/settings group_max_text_len 20"),
+        settings,
+        make_rights_bot(),
     )
     await cmd_settings(
-        make_settings_message("/settings group_min_word_len 6"), settings
+        make_settings_message("/settings group_min_word_len 6"),
+        settings,
+        make_rights_bot(),
     )
 
     message = make_settings_message("молоко")
@@ -805,7 +831,7 @@ async def test_mute_defaults_to_thirty_minutes(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
     message = make_mute_message("/mute")
 
-    await cmd_mute(message)
+    await cmd_mute(message, make_rights_bot())
 
     assert muted_until == {-100: 100.0 + 30 * 60}
     message.answer.assert_awaited_once_with(MUTE_SET_TEXT.format(minutes=30))
@@ -818,7 +844,7 @@ async def test_mute_accepts_custom_minutes(
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
     message = make_mute_message(f"/mute {argument}")
 
-    await cmd_mute(message)
+    await cmd_mute(message, make_rights_bot())
 
     assert muted_until == {-100: 100.0 + minutes * 60}
     message.answer.assert_awaited_once_with(MUTE_SET_TEXT.format(minutes=minutes))
@@ -831,7 +857,7 @@ async def test_mute_rejects_invalid_argument(
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
     message = make_mute_message(f"/mute {argument}")
 
-    await cmd_mute(message)
+    await cmd_mute(message, make_rights_bot())
 
     message.answer.assert_awaited_once_with(MUTE_USAGE_TEXT)
     assert muted_until == {}
@@ -841,7 +867,7 @@ async def test_mute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
     message = make_mute_message("/mute", chat_type="private")
 
-    await cmd_mute(message)
+    await cmd_mute(message, make_rights_bot())
 
     message.answer.assert_awaited_once_with(MUTE_PRIVATE_TEXT)
     assert muted_until == {}
@@ -850,8 +876,8 @@ async def test_mute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyPat
 async def test_mute_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
 
-    await cmd_mute(make_mute_message("/mute 5", chat_id=-100))
-    await cmd_mute(make_mute_message("/mute 10", chat_id=-200))
+    await cmd_mute(make_mute_message("/mute 5", chat_id=-100), make_rights_bot())
+    await cmd_mute(make_mute_message("/mute 10", chat_id=-200), make_rights_bot())
 
     assert muted_until == {-100: 100.0 + 5 * 60, -200: 100.0 + 10 * 60}
 
@@ -861,7 +887,7 @@ async def test_unmute_clears_mute(monkeypatch: pytest.MonkeyPatch) -> None:
     muted_until[-100] = 100.0 + 30 * 60
     message = make_mute_message("/unmute")
 
-    await cmd_unmute(message)
+    await cmd_unmute(message, make_rights_bot())
 
     assert muted_until == {}
     message.answer.assert_awaited_once_with(UNMUTE_TEXT)
@@ -873,7 +899,7 @@ async def test_unmute_without_active_mute_is_harmless(
     monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
     message = make_mute_message("/unmute")
 
-    await cmd_unmute(message)
+    await cmd_unmute(message, make_rights_bot())
 
     assert muted_until == {}
     message.answer.assert_awaited_once_with(UNMUTE_TEXT)
@@ -884,10 +910,94 @@ async def test_unmute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyP
     muted_until[-100] = 100.0 + 30 * 60
     message = make_mute_message("/unmute", chat_type="private")
 
-    await cmd_unmute(message)
+    await cmd_unmute(message, make_rights_bot())
 
     message.answer.assert_awaited_once_with(UNMUTE_PRIVATE_TEXT)
     assert muted_until == {-100: 100.0 + 30 * 60}
+
+
+@pytest.mark.parametrize("status", ["creator", "administrator"])
+async def test_commands_allow_chat_admins(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    settings_message = make_settings_message("/settings chance 50")
+    mute_message = make_mute_message("/mute 15")
+    unmute_message = make_mute_message("/unmute")
+
+    await cmd_settings(settings_message, make_settings(), make_rights_bot(status))
+    await cmd_mute(mute_message, make_rights_bot(status))
+    await cmd_unmute(unmute_message, make_rights_bot(status))
+
+    assert chat_settings[-100].group_reply_prob == 0.5
+    assert muted_until == {}
+    settings_message.answer.assert_awaited_once_with(
+        SETTINGS_SET_TEXT.format(key="group_reply_prob", value="0.5 (50%)")
+    )
+    mute_message.answer.assert_awaited_once_with(MUTE_SET_TEXT.format(minutes=15))
+    unmute_message.answer.assert_awaited_once_with(UNMUTE_TEXT)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/settings chance 0.5", "/settings reset", "/mute 1440", "/unmute"],
+)
+async def test_commands_deny_non_admin(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    message = make_settings_message(command)
+    bot = make_rights_bot(status="member")
+    muted_until[-100] = 100.0 + 30 * 60
+
+    if command.startswith("/settings"):
+        await cmd_settings(message, make_settings(), bot)
+    elif command.startswith("/mute"):
+        await cmd_mute(message, bot)
+    else:
+        await cmd_unmute(message, bot)
+
+    message.answer.assert_awaited_once_with(NO_RIGHTS_TEXT)
+    assert chat_settings == {}
+    assert muted_until == {-100: 100.0 + 30 * 60}
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["/settings chance 0.5", "/mute 1440", "/unmute"],
+)
+async def test_commands_deny_on_member_lookup_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    command: str,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    message = make_settings_message(command)
+    error = TelegramAPIError(method=MagicMock(), message="Forbidden")
+    bot = make_rights_bot(error=error)
+    muted_until[-100] = 100.0 + 30 * 60
+
+    with caplog.at_level("WARNING", logger="huefy_bot.handlers"):
+        if command.startswith("/settings"):
+            await cmd_settings(message, make_settings(), bot)
+        elif command.startswith("/mute"):
+            await cmd_mute(message, bot)
+        else:
+            await cmd_unmute(message, bot)
+
+    message.answer.assert_awaited_once_with(NO_RIGHTS_TEXT)
+    assert chat_settings == {}
+    assert muted_until == {-100: 100.0 + 30 * 60}
+    assert any("Не удалось проверить права" in record.message for record in caplog.records)
+
+
+async def test_commands_deny_without_bot() -> None:
+    message = make_settings_message("/mute 15")
+
+    await cmd_mute(message)
+
+    message.answer.assert_awaited_once_with(NO_RIGHTS_TEXT)
+    assert muted_until == {}
 
 
 async def test_mute_blocks_regular_replies(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -949,7 +1059,7 @@ async def test_mute_expires_automatically(monkeypatch: pytest.MonkeyPatch) -> No
     bot = make_bot()
     llm = make_llm("хуёлоко")
 
-    await cmd_mute(make_mute_message("/mute 1"))
+    await cmd_mute(make_mute_message("/mute 1"), make_rights_bot())
     assert muted_until == {-100: 100.0 + 60}
 
     still_muted = make_group_message("молоко")

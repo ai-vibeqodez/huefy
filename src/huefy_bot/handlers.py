@@ -119,6 +119,21 @@ MUTE_USAGE_TEXT: Final[str] = "Укажи количество минут от 1
 MUTE_PRIVATE_TEXT: Final[str] = "Команда /mute работает только в группах."
 UNMUTE_TEXT: Final[str] = "Снова в строю."
 UNMUTE_PRIVATE_TEXT: Final[str] = "Команда /unmute работает только в группах."
+NO_RIGHTS_TEXT: Final[str] = (
+    "Недостаточно прав: команда доступна только администраторам чата."
+)
+
+
+async def _can_manage(message: Message, bot: Bot | None) -> bool:
+    """Админ или владелец чата; при ошибке API — отказ."""
+    if bot is None or message.from_user is None:
+        return False
+    try:
+        member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+    except TelegramAPIError:
+        logger.warning("Не удалось проверить права в чате %s", message.chat.id, exc_info=True)
+        return False
+    return member.status in {"creator", "administrator"}
 
 
 def _local_huefy(text: str) -> str:
@@ -334,10 +349,17 @@ async def cmd_help(message: Message) -> None:
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: Message, settings: BotSettings | None = None) -> None:
+async def cmd_settings(
+    message: Message,
+    settings: BotSettings | None = None,
+    bot: Bot | None = None,
+) -> None:
     """Показывает, меняет или сбрасывает настройки текущего группового чата."""
     if not _is_group(message):
         await message.answer(SETTINGS_PRIVATE_TEXT)
+        return
+    if not await _can_manage(message, bot):
+        await message.answer(NO_RIGHTS_TEXT)
         return
 
     if settings is None:
@@ -387,10 +409,13 @@ async def cmd_settings(message: Message, settings: BotSettings | None = None) ->
 
 
 @router.message(Command("mute"))
-async def cmd_mute(message: Message) -> None:
+async def cmd_mute(message: Message, bot: Bot | None = None) -> None:
     """Усыпляет бота в групповом чате на указанное число минут."""
     if not _is_group(message):
         await message.answer(MUTE_PRIVATE_TEXT)
+        return
+    if not await _can_manage(message, bot):
+        await message.answer(NO_RIGHTS_TEXT)
         return
 
     argument = _command_argument(message.text or "")
@@ -408,10 +433,13 @@ async def cmd_mute(message: Message) -> None:
 
 
 @router.message(Command("unmute"))
-async def cmd_unmute(message: Message) -> None:
+async def cmd_unmute(message: Message, bot: Bot | None = None) -> None:
     """Досрочно снимает мут в групповом чате."""
     if not _is_group(message):
         await message.answer(UNMUTE_PRIVATE_TEXT)
+        return
+    if not await _can_manage(message, bot):
+        await message.answer(NO_RIGHTS_TEXT)
         return
 
     muted_until.pop(message.chat.id, None)
