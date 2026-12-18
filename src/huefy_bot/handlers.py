@@ -126,11 +126,16 @@ def _local_huefy(text: str) -> str:
 def _match_source_word(message_text: str, answer: str) -> str | None:
     """Находит в исходном сообщении слово, из которого получен ответ бота.
 
-    Ответ ``huefy`` имеет вид ``ху`` + йотированная гласная + остаток слова
-    (например, ``хуицца`` для ``пицца``). Поэтому после отбрасывания префикса
-    ``ху`` и йотированной гласной остаётся хвост слова. Ищем слово исходного
-    сообщения, которое заканчивается этим хвостом; возвращаем его в исходном
-    регистре, чтобы подставить в ``ReplyParameters.quote``.
+    Сначала пробуем точное совпадение: для каждого слова считаем ``huefy`` и
+    сравниваем с токенами ответа. Это снимает неоднозначность коротких хвостов
+    (например, ``кот -> хуёт`` против ``ест -> хуест``).
+
+    Если точного совпадения нет (LLM мог вернуть форму, отличную от строгого
+    ``huefy``), откатываемся к сопоставлению по хвосту: ответ ``huefy`` имеет вид
+    ``ху`` + йотированная гласная + остаток слова (например, ``хуицца`` для
+    ``пицца``), поэтому ищем слово исходного сообщения, оканчивающееся этим
+    остатком. Возвращаем слово в исходном регистре, чтобы подставить в
+    ``ReplyParameters.quote``.
 
     Args:
         message_text: Исходный текст, на который отвечает бот.
@@ -143,13 +148,20 @@ def _match_source_word(message_text: str, answer: str) -> str | None:
     if not words:
         return None
 
+    answer_tokens = [token.lower() for token in SOURCE_WORD_RE.findall(answer)]
+
+    # 1. Точное совпадение с результатом huefy для слова из сообщения.
+    for word in words:
+        if huefy(word) in answer_tokens:
+            return word
+
+    # 2. Резервное сопоставление по хвосту после «ху» + йотированной гласной.
     lowered_words: list[tuple[str, str]] = [(word, word.lower()) for word in words]
-    for token in SOURCE_WORD_RE.findall(answer):
-        lowered_token = token.lower()
-        if not lowered_token.startswith(HUEFY_PREFIX):
+    for token in answer_tokens:
+        if not token.startswith(HUEFY_PREFIX):
             continue
         # Отбрасываем «ху» и йотированную гласную — остаётся хвост слова.
-        suffix = lowered_token[len(HUEFY_PREFIX) + 1 :]
+        suffix = token[len(HUEFY_PREFIX) + 1 :]
         if not suffix:
             continue
         for word, lowered_word in lowered_words:

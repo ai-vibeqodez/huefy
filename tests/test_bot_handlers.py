@@ -265,6 +265,19 @@ async def test_group_quote_reply_uses_message_id_and_source_casing() -> None:
     )
 
 
+async def test_group_quote_reply_prefers_exact_transformation_match() -> None:
+    # Хвост «т» есть и у «ест», но huefy(«ест») = «хуест», а huefy(«кот») = «хуёт».
+    message = make_group_message("ест кот", reply_to_user_id=42)
+    llm = make_llm("хуёт")
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_awaited_once_with(
+        "хуёт", reply_parameters=quote_reply("кот")
+    )
+
+
 async def test_group_quote_reply_from_local_fallback() -> None:
     message = make_group_message("вкусная горячая пицца", reply_to_user_id=42)
     llm = MagicMock(spec=LLMClient)
