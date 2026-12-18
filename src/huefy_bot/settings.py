@@ -10,15 +10,6 @@ from pydantic import SecretStr
 
 from huefy_bot.config import BotSettings
 
-# Ключи, которые можно менять командой /settings.
-SETTING_KEYS: Final[tuple[str, ...]] = (
-    "group_reply_prob",
-    "group_cooldown_sec",
-    "group_min_text_len",
-    "group_max_text_len",
-    "group_min_word_len",
-)
-
 # Короткие псевдонимы для удобства; chance сохраняет старую семантику процентов.
 _KEY_ALIASES: Final[dict[str, str]] = {
     "reply_prob": "group_reply_prob",
@@ -30,15 +21,6 @@ _KEY_ALIASES: Final[dict[str, str]] = {
     "max_text_len": "group_max_text_len",
     "min_word_len": "group_min_word_len",
 }
-
-_INT_SETTING_KEYS: Final[frozenset[str]] = frozenset(
-    {
-        "group_cooldown_sec",
-        "group_min_text_len",
-        "group_max_text_len",
-        "group_min_word_len",
-    }
-)
 
 
 class SettingsError(ValueError):
@@ -95,6 +77,10 @@ class ChatSettings:
     def as_dict(self) -> dict[str, float | int]:
         """Возвращает настройки в виде словаря ``ключ -> значение``."""
         return asdict(self)
+
+
+# Ключи, которые можно менять командой /settings. Источник правды — поля ChatSettings.
+SETTING_KEYS: Final[tuple[str, ...]] = tuple(ChatSettings.__dataclass_fields__)
 
 
 # Переопределения настроек по chat_id. Отсутствие записи означает дефолты BotSettings.
@@ -181,7 +167,7 @@ def parse_setting_value(key: str, raw: str) -> tuple[str, float | int]:
             return canonical, _parse_percent(normalized_raw.removesuffix("%"))
         return canonical, _parse_probability(normalized_raw)
 
-    if canonical in _INT_SETTING_KEYS:
+    if ChatSettings.__dataclass_fields__[canonical].type in (int, "int"):
         return canonical, _parse_non_negative_int(canonical, raw.strip())
 
     raise SettingsError.unknown_key(key)
@@ -205,20 +191,7 @@ def update_chat_setting(
     """Меняет одну настройку чата и возвращает новое состояние."""
     canonical, value = parse_setting_value(key, raw_value)
     current = get_chat_settings(chat_id, defaults)
-
-    if canonical == "group_reply_prob":
-        candidate = replace(current, group_reply_prob=float(value))
-    elif canonical == "group_cooldown_sec":
-        candidate = replace(current, group_cooldown_sec=int(value))
-    elif canonical == "group_min_text_len":
-        candidate = replace(current, group_min_text_len=int(value))
-    elif canonical == "group_max_text_len":
-        candidate = replace(current, group_max_text_len=int(value))
-    elif canonical == "group_min_word_len":
-        candidate = replace(current, group_min_word_len=int(value))
-    else:
-        raise SettingsError.unknown_key(canonical)
-
+    candidate = replace(current, **{canonical: value})  # type: ignore[arg-type]
     validate_chat_settings(candidate)
     chat_settings[chat_id] = candidate
     return candidate

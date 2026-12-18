@@ -13,13 +13,13 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, ReplyParameters
-from pydantic import SecretStr
 
 from huefy_bot.config import BotSettings
 from huefy_bot.llm_client import LLMClient, LLMError
 from huefy_bot.settings import (
     ChatSettings,
     SettingsError,
+    _default_bot_settings,
     get_chat_settings,
     reset_chat_settings,
     resolve_setting_key,
@@ -211,14 +211,6 @@ async def _answer_with_quote(message: Message, source_text: str, answer: str) ->
     await message.reply(answer)
 
 
-def _default_settings() -> BotSettings:
-    """Настройки с дефолтами на случай прямого вызова хендлера без контекста."""
-    return BotSettings(
-        _env_file=None,  # type: ignore[call-arg]
-        bot_token=SecretStr(""),
-    )
-
-
 @lru_cache(maxsize=8)
 def _mention_re(username: str) -> re.Pattern[str]:
     """Компилирует regex упоминания бота (кэшируется по username)."""
@@ -363,7 +355,7 @@ async def cmd_settings(
         return
 
     if settings is None:
-        settings = _default_settings()
+        settings = _default_bot_settings()
 
     chat_id = message.chat.id
     argument = _command_argument(message.text or "")
@@ -462,7 +454,7 @@ async def handle_text(
         return
 
     if settings is None:
-        settings = _default_settings()
+        settings = _default_bot_settings()
 
     if _is_group(message):
         if _is_muted(message):

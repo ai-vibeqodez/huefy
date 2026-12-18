@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from huefy_bot.config import BotSettings
+from huefy_bot.handlers import SETTINGS_INFO
 from huefy_bot.settings import (
     SETTING_KEYS,
     ChatSettings,
@@ -222,3 +223,7 @@ def test_setting_keys_are_stable() -> None:
         "group_max_text_len",
         "group_min_word_len",
     )
+
+
+def test_setting_keys_match_dataclass_and_info() -> None:
+    assert set(SETTING_KEYS) == set(SETTINGS_INFO) == set(ChatSettings.__dataclass_fields__)
