@@ -20,6 +20,9 @@ class BotSettings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = "huefy"
 
+    # JSON side-car для настроек чатов и мута, переживает рестарт процесса.
+    state_path: str = "outputs/state.json"
+
     group_reply_prob: float = Field(default=0.15, ge=0.0, le=1.0)
     group_cooldown_sec: int = Field(default=60, ge=0)
     group_min_text_len: int = Field(default=5, ge=0)

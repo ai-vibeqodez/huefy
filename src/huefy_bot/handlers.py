@@ -26,16 +26,12 @@ from huefy_bot.settings import (
     set_chat_setting,
 )
 from huefy_bot.settings import chat_settings as chat_settings
+from huefy_bot.state import last_reply_at, muted_until, save_state
 from huefy_core import has_juicy_word, huefy
 
 logger = logging.getLogger(__name__)
 
 router = Router(name="huefy")
-
-last_reply_at: dict[int, float] = {}
-
-# До какого момента (time.monotonic) бот молчит в чате: chat_id -> monotonic.
-muted_until: dict[int, float] = {}
 
 MUTE_DEFAULT_MINUTES: Final[int] = 30
 MUTE_MIN_MINUTES: Final[int] = 1
@@ -204,6 +200,11 @@ def _default_settings() -> BotSettings:
     )
 
 
+def _persist_state(settings: BotSettings | None = None) -> None:
+    """Сохраняет состояние по пути из настроек или по сконфигурированному пути."""
+    save_state(settings.state_path if settings is not None else None)
+
+
 @lru_cache(maxsize=8)
 def _mention_re(username: str) -> re.Pattern[str]:
     """Компилирует regex упоминания бота (кэшируется по username)."""
@@ -266,7 +267,7 @@ def _parse_mute_minutes(raw: str) -> int | None:
 
 def _is_muted(message: Message) -> bool:
     """Возвращает True, если бот ещё молчит в этом чате."""
-    return time.monotonic() < muted_until.get(message.chat.id, 0.0)
+    return time.time() < muted_until.get(message.chat.id, 0.0)
 
 
 async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple[bool, str]:
@@ -309,7 +310,7 @@ def _should_answer_in_group(message: Message, text: str, settings: ChatSettings)
         return False
 
     chat_id = message.chat.id
-    now = time.monotonic()
+    now = time.time()
     previous = last_reply_at.get(chat_id)
     if previous is not None and now - previous < settings.group_cooldown_sec:
         return False
@@ -318,6 +319,7 @@ def _should_answer_in_group(message: Message, text: str, settings: ChatSettings)
         return False
 
     last_reply_at[chat_id] = now
+    save_state()
     return True
 
 
@@ -356,6 +358,7 @@ async def cmd_settings(message: Message, settings: BotSettings | None = None) ->
     if len(parts) == 1:
         if parts[0].lower() == "reset":
             reset_chat_settings(chat_id)
+            _persist_state(settings)
             await message.answer(SETTINGS_RESET_TEXT)
             return
         await message.answer(SETTINGS_USAGE_TEXT)
@@ -378,6 +381,7 @@ async def cmd_settings(message: Message, settings: BotSettings | None = None) ->
         return
 
     value = updated.as_dict()[canonical]
+    _persist_state(settings)
     await message.answer(
         SETTINGS_SET_TEXT.format(
             key=canonical,
@@ -387,7 +391,7 @@ async def cmd_settings(message: Message, settings: BotSettings | None = None) ->
 
 
 @router.message(Command("mute"))
-async def cmd_mute(message: Message) -> None:
+async def cmd_mute(message: Message, settings: BotSettings | None = None) -> None:
     """Усыпляет бота в групповом чате на указанное число минут."""
     if not _is_group(message):
         await message.answer(MUTE_PRIVATE_TEXT)
@@ -403,18 +407,20 @@ async def cmd_mute(message: Message) -> None:
             return
         minutes = parsed
 
-    muted_until[message.chat.id] = time.monotonic() + minutes * 60
+    muted_until[message.chat.id] = time.time() + minutes * 60
+    _persist_state(settings)
     await message.answer(MUTE_SET_TEXT.format(minutes=minutes))
 
 
 @router.message(Command("unmute"))
-async def cmd_unmute(message: Message) -> None:
+async def cmd_unmute(message: Message, settings: BotSettings | None = None) -> None:
     """Досрочно снимает мут в групповом чате."""
     if not _is_group(message):
         await message.answer(UNMUTE_PRIVATE_TEXT)
         return
 
     muted_until.pop(message.chat.id, None)
+    _persist_state(settings)
     await message.answer(UNMUTE_TEXT)
 
 

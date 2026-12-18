@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -35,7 +36,8 @@ from huefy_bot.handlers import (
     router,
 )
 from huefy_bot.llm_client import LLMClient, LLMError
-from huefy_bot.settings import SETTING_KEYS, ChatSettings
+from huefy_bot.settings import SETTING_KEYS, ChatSettings, get_chat_settings
+from huefy_bot.state import get_state_path, load_state
 
 
 def make_message(text: str) -> MagicMock:
@@ -126,9 +128,11 @@ async def test_text_filter_rejects_commands() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clear_state() -> None:
+def _clear_state(tmp_path: Path) -> None:
     import huefy_bot.handlers as handlers_module
+    from huefy_bot.state import configure_state
 
+    configure_state(tmp_path / "state.json")
     handlers_module.last_reply_at.clear()
     handlers_module.chat_settings.clear()
     handlers_module.muted_until.clear()
@@ -142,6 +146,7 @@ def make_settings(**overrides: object) -> BotSettings:
         "group_min_text_len": 5,
         "group_max_text_len": 120,
         "group_min_word_len": 6,
+        "state_path": str(get_state_path()),
     }
     values.update(overrides)
     return BotSettings(_env_file=None, **values)  # type: ignore[arg-type]
@@ -409,7 +414,7 @@ async def test_group_cooldown_blocks_repeated_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [100.0]
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now[0])
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_cooldown_sec=60)
     bot = make_bot()
@@ -436,7 +441,7 @@ async def test_group_cooldown_blocks_repeated_reply(
 
 async def test_group_cooldown_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [100.0]
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now[0])
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_cooldown_sec=60)
     bot = make_bot()
@@ -453,7 +458,7 @@ async def test_group_probability_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
     rollout = [0.5]
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: rollout[0])
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     settings = make_settings(group_reply_prob=0.2, group_cooldown_sec=0)
     bot = make_bot()
     llm = make_llm("хуёлоко")
@@ -471,7 +476,7 @@ async def test_group_probability_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_group_direct_mention_bypasses_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_cooldown_sec=10_000)
     bot = make_bot(username="huefy_bot")
@@ -692,7 +697,7 @@ async def test_settings_is_unavailable_in_private_chat() -> None:
 async def test_settings_zero_disables_random_group_replies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
     bot = make_bot(username="huefy_bot")
@@ -712,7 +717,7 @@ async def test_settings_zero_disables_random_group_replies(
 async def test_settings_hundred_enables_group_replies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.999)
     settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=0)
     bot = make_bot()
@@ -732,7 +737,7 @@ async def test_settings_hundred_enables_group_replies(
 async def test_settings_override_applies_only_to_its_chat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
     bot = make_bot()
@@ -754,7 +759,7 @@ async def test_settings_override_applies_only_to_its_chat(
 async def test_settings_are_used_by_group_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(
         group_reply_prob=1.0,
@@ -802,7 +807,7 @@ def make_mute_message(text: str, chat_type: str = "group", chat_id: int = -100) 
 
 
 async def test_mute_defaults_to_thirty_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     message = make_mute_message("/mute")
 
     await cmd_mute(message)
@@ -815,7 +820,7 @@ async def test_mute_defaults_to_thirty_minutes(monkeypatch: pytest.MonkeyPatch) 
 async def test_mute_accepts_custom_minutes(
     monkeypatch: pytest.MonkeyPatch, argument: str, minutes: int
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     message = make_mute_message(f"/mute {argument}")
 
     await cmd_mute(message)
@@ -828,7 +833,7 @@ async def test_mute_accepts_custom_minutes(
 async def test_mute_rejects_invalid_argument(
     monkeypatch: pytest.MonkeyPatch, argument: str
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     message = make_mute_message(f"/mute {argument}")
 
     await cmd_mute(message)
@@ -838,7 +843,7 @@ async def test_mute_rejects_invalid_argument(
 
 
 async def test_mute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     message = make_mute_message("/mute", chat_type="private")
 
     await cmd_mute(message)
@@ -848,7 +853,7 @@ async def test_mute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyPat
 
 
 async def test_mute_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
 
     await cmd_mute(make_mute_message("/mute 5", chat_id=-100))
     await cmd_mute(make_mute_message("/mute 10", chat_id=-200))
@@ -857,7 +862,7 @@ async def test_mute_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_unmute_clears_mute(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     muted_until[-100] = 100.0 + 30 * 60
     message = make_mute_message("/unmute")
 
@@ -870,7 +875,7 @@ async def test_unmute_clears_mute(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_unmute_without_active_mute_is_harmless(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     message = make_mute_message("/unmute")
 
     await cmd_unmute(message)
@@ -880,7 +885,7 @@ async def test_unmute_without_active_mute_is_harmless(
 
 
 async def test_unmute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     muted_until[-100] = 100.0 + 30 * 60
     message = make_mute_message("/unmute", chat_type="private")
 
@@ -891,7 +896,7 @@ async def test_unmute_is_unavailable_in_private_chat(monkeypatch: pytest.MonkeyP
 
 
 async def test_mute_blocks_regular_replies(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     muted_until[-100] = 100.0 + 30 * 60
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
@@ -906,7 +911,7 @@ async def test_mute_blocks_regular_replies(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 async def test_mute_blocks_mentions_and_replies(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     muted_until[-100] = 100.0 + 30 * 60
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
@@ -925,7 +930,7 @@ async def test_mute_blocks_mentions_and_replies(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_mute_does_not_affect_other_chats(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: 100.0)
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     muted_until[-100] = 100.0 + 30 * 60
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
@@ -943,7 +948,7 @@ async def test_mute_does_not_affect_other_chats(monkeypatch: pytest.MonkeyPatch)
 
 async def test_mute_expires_automatically(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [100.0]
-    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now[0])
     monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
     settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
     bot = make_bot()
@@ -964,4 +969,41 @@ async def test_mute_expires_automatically(monkeypatch: pytest.MonkeyPatch) -> No
     after.answer.assert_awaited_once_with(
         "хуёлоко", reply_parameters=quote_reply("молоко")
     )
+
+
+async def test_mute_survives_state_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_000_000.0
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now)
+
+    await cmd_mute(make_mute_message("/mute 1440"))
+    path = get_state_path()
+
+    muted_until.clear()
+    load_state(path, now=now + 60)
+
+    assert muted_until == {-100: now + 1440 * 60}
+    settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=0)
+    message = make_group_message("молоко")
+    await handle_text(message, make_llm("хуёлоко"), settings, make_bot())
+    message.answer.assert_not_awaited()
+
+
+async def test_settings_survive_state_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_000_000.0
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now)
+    settings = make_settings(group_reply_prob=0.15)
+
+    await cmd_settings(
+        make_settings_message("/settings group_reply_prob 0.5"), settings
+    )
+    path = get_state_path()
+
+    chat_settings.clear()
+    load_state(path, defaults=settings, now=now)
+    assert get_chat_settings(-100, settings).group_reply_prob == 0.5
+
+    await cmd_settings(make_settings_message("/settings reset"), settings)
+    chat_settings.clear()
+    load_state(path, defaults=settings, now=now)
+    assert chat_settings == {}
 
