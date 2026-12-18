@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 from pathlib import Path
@@ -17,6 +18,39 @@ if TYPE_CHECKING:
     from transformers import PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
+
+
+def load_dataset_meta(data_path: Path) -> dict[str, Any] | None:
+    """Читает sidecar-метаданные датасета и логирует версию ``huefy_core``.
+
+    Args:
+        data_path: Путь к обучающему JSONL-файлу.
+
+    Returns:
+        Содержимое ``<stem>.meta.json`` или ``None``, если файл отсутствует
+        либо имеет неожиданный формат.
+    """
+    meta_path = data_path.with_suffix(".meta.json")
+    if not meta_path.exists():
+        logger.warning("Метаданные датасета не найдены: %s", meta_path)
+        return None
+
+    try:
+        raw: Any = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Не удалось прочитать метаданные датасета %s: %s", meta_path, exc)
+        return None
+    if not isinstance(raw, dict):
+        logger.warning("Метаданные датасета %s имеют неожиданный формат", meta_path)
+        return None
+
+    meta: dict[str, Any] = raw
+    logger.info(
+        "Датасет %s сгенерирован huefy_core %s",
+        data_path,
+        meta.get("huefy_core_version", "неизвестно"),
+    )
+    return meta
 
 
 def prepare_dataset(
@@ -88,6 +122,8 @@ def run_training(config: TrainConfig) -> Path:
     Returns:
         Путь к сохранённому GGUF-файлу.
     """
+    load_dataset_meta(config.data_path)
+
     from trl import SFTConfig, SFTTrainer
     from unsloth import FastLanguageModel
 
