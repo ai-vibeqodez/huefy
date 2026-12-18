@@ -11,7 +11,7 @@ from typing import Final
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message
+from aiogram.types import Message, ReplyParameters
 from pydantic import SecretStr
 
 from huefy_bot.config import BotSettings
@@ -41,6 +41,13 @@ MUTE_MIN_MINUTES: Final[int] = 1
 MUTE_MAX_MINUTES: Final[int] = 1440
 
 LINK_MARKERS: Final[tuple[str, ...]] = ("http://", "https://", "t.me/")
+
+# Слова исходного сообщения и ответа бота, состоящие из кириллицы.
+SOURCE_WORD_RE: Final[re.Pattern[str]] = re.compile(r"[а-яё]+", re.IGNORECASE)
+
+# Префикс, который huefy добавляет к преобразованному слову.
+HUEFY_PREFIX: Final[str] = "ху"
+
 
 START_TEXT: Final[str] = (
     "Привет! Я huefy-бот.\n\n"
@@ -114,6 +121,75 @@ def _local_huefy(text: str) -> str:
     """Резервное преобразование без LLM: хуефицирует последнее слово фразы."""
     words = text.split()
     return huefy(words[-1] if words else text)
+
+
+def _match_source_word(message_text: str, answer: str) -> str | None:
+    """Находит в исходном сообщении слово, из которого получен ответ бота.
+
+    Сначала пробуем точное совпадение: для каждого слова считаем ``huefy`` и
+    сравниваем с токенами ответа. Это снимает неоднозначность коротких хвостов
+    (например, ``кот -> хуёт`` против ``ест -> хуест``).
+
+    Если точного совпадения нет (LLM мог вернуть форму, отличную от строгого
+    ``huefy``), откатываемся к сопоставлению по хвосту: ответ ``huefy`` имеет вид
+    ``ху`` + йотированная гласная + остаток слова (например, ``хуицца`` для
+    ``пицца``), поэтому ищем слово исходного сообщения, оканчивающееся этим
+    остатком. Возвращаем слово в исходном регистре, чтобы подставить в
+    ``ReplyParameters.quote``.
+
+    Args:
+        message_text: Исходный текст, на который отвечает бот.
+        answer: Сгенерированный ответ (слово или фраза).
+
+    Returns:
+        Совпавшее слово в исходном регистре или ``None``, если совпадения нет.
+    """
+    words: list[str] = SOURCE_WORD_RE.findall(message_text)
+    if not words:
+        return None
+
+    answer_tokens = [token.lower() for token in SOURCE_WORD_RE.findall(answer)]
+
+    # 1. Точное совпадение с результатом huefy для слова из сообщения.
+    for word in words:
+        if huefy(word) in answer_tokens:
+            return word
+
+    # 2. Резервное сопоставление по хвосту после «ху» + йотированной гласной.
+    lowered_words: list[tuple[str, str]] = [(word, word.lower()) for word in words]
+    for token in answer_tokens:
+        if not token.startswith(HUEFY_PREFIX):
+            continue
+        # Отбрасываем «ху» и йотированную гласную — остаётся хвост слова.
+        suffix = token[len(HUEFY_PREFIX) + 1 :]
+        if not suffix:
+            continue
+        for word, lowered_word in lowered_words:
+            if lowered_word.endswith(suffix):
+                return word
+    return None
+
+
+async def _answer_with_quote(message: Message, source_text: str, answer: str) -> None:
+    """Отвечает в группе, цитируя исходное слово через Telegram Quote & Reply.
+
+    Если исходное слово найдено и действительно является подстрокой
+    ``message.text``, отправляем ``message.answer`` с ``ReplyParameters``.
+    Иначе (Telegram требует, чтобы ``quote`` была точной подстрокой) откатываемся
+    к обычному ``message.reply`` без цитаты, чтобы не получить ошибку API.
+    """
+    matched = _match_source_word(source_text, answer)
+    original = message.text or ""
+    if matched is not None and matched in original:
+        await message.answer(
+            answer,
+            reply_parameters=ReplyParameters(
+                message_id=message.message_id,
+                quote=matched,
+            ),
+        )
+        return
+    await message.reply(answer)
 
 
 def _default_settings() -> BotSettings:
@@ -370,4 +446,7 @@ async def handle_text(
         logger.warning("LLM недоступен, использую локальное преобразование", exc_info=True)
         answer = _local_huefy(text)
 
-    await message.answer(answer)
+    if _is_group(message):
+        await _answer_with_quote(message, text, answer)
+    else:
+        await message.answer(answer)

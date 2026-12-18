@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
-from aiogram.types import Chat, Message, User
+from aiogram.types import Chat, Message, ReplyParameters, User
 
 from huefy_bot.config import BotSettings
 from huefy_bot.handlers import (
@@ -48,6 +48,10 @@ def make_llm(answer: str) -> MagicMock:
     llm = MagicMock(spec=LLMClient)
     llm.chat = AsyncMock(return_value=answer)
     return llm
+
+
+def quote_reply(quote: str, message_id: int = 1) -> ReplyParameters:
+    return ReplyParameters(message_id=message_id, quote=quote)
 
 
 def make_real_message(text: str, chat_type: str) -> Message:
@@ -147,10 +151,13 @@ def make_group_message(
     chat_type: str = "group",
     chat_id: int = -100,
     reply_to_user_id: int | None = None,
+    message_id: int = 1,
 ) -> MagicMock:
     message = MagicMock(spec=Message)
+    message.message_id = message_id
     message.text = text
     message.answer = AsyncMock()
+    message.reply = AsyncMock()
     message.chat = MagicMock()
     message.chat.type = chat_type
     message.chat.id = chat_id
@@ -204,7 +211,9 @@ async def test_group_reply_to_bot_answers_directly_even_with_zero_probability() 
     await handle_text(message, llm, settings, make_bot(bot_id=42))
 
     llm.chat.assert_awaited_once_with("какая-то ерунда")
-    message.answer.assert_awaited_once_with("хуёрунда")
+    message.answer.assert_awaited_once_with(
+        "хуёрунда", reply_parameters=quote_reply("ерунда")
+    )
 
 
 async def test_group_mention_answers_directly_and_strips_mention() -> None:
@@ -215,7 +224,9 @@ async def test_group_mention_answers_directly_and_strips_mention() -> None:
     await handle_text(message, llm, settings, make_bot(username="huefy_bot"))
 
     llm.chat.assert_awaited_once_with("молоко")
-    message.answer.assert_awaited_once_with("хуёлоко")
+    message.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
 
 async def test_group_mention_works_with_real_aiogram_bot() -> None:
@@ -226,7 +237,9 @@ async def test_group_mention_works_with_real_aiogram_bot() -> None:
     await handle_text(message, llm, settings, make_real_bot(username="huefy_bot"))
 
     llm.chat.assert_awaited_once_with("молоко")
-    message.answer.assert_awaited_once_with("хуёлоко")
+    message.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
 
 async def test_group_reply_works_with_real_aiogram_bot() -> None:
@@ -237,6 +250,67 @@ async def test_group_reply_works_with_real_aiogram_bot() -> None:
     await handle_text(message, llm, settings, make_real_bot(bot_id=42))
 
     llm.chat.assert_awaited_once_with("молоко")
+
+
+async def test_group_quote_reply_uses_message_id_and_source_casing() -> None:
+    message = make_group_message("Молоко вкусное", reply_to_user_id=42, message_id=77)
+    llm = make_llm("хуёлоко")
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.reply.assert_not_awaited()
+    message.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("Молоко", message_id=77)
+    )
+
+
+async def test_group_quote_reply_prefers_exact_transformation_match() -> None:
+    # Хвост «т» есть и у «ест», но huefy(«ест») = «хуест», а huefy(«кот») = «хуёт».
+    message = make_group_message("ест кот", reply_to_user_id=42)
+    llm = make_llm("хуёт")
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_awaited_once_with(
+        "хуёт", reply_parameters=quote_reply("кот")
+    )
+
+
+async def test_group_quote_reply_from_local_fallback() -> None:
+    message = make_group_message("вкусная горячая пицца", reply_to_user_id=42)
+    llm = MagicMock(spec=LLMClient)
+    llm.chat = AsyncMock(side_effect=LLMError("down"))
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_awaited_once_with(
+        "хуицца", reply_parameters=quote_reply("пицца")
+    )
+
+
+async def test_group_falls_back_to_plain_reply_without_substring_match() -> None:
+    message = make_group_message("привет мир", reply_to_user_id=42)
+    llm = make_llm("хуицца")
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_not_awaited()
+    message.reply.assert_awaited_once_with("хуицца")
+
+
+async def test_private_chat_never_quotes_and_never_replies() -> None:
+    message = make_group_message("вкусная горячая пицца", chat_type="private")
+    llm = make_llm("хуицца")
+    settings = make_settings(group_reply_prob=0.0)
+
+    await handle_text(message, llm, settings, make_bot())
+
+    message.reply.assert_not_awaited()
+    message.answer.assert_awaited_once_with("хуицца")
 
 
 async def test_group_mention_is_case_insensitive() -> None:
@@ -296,7 +370,9 @@ async def test_group_cooldown_blocks_repeated_reply(
     second = make_group_message("молоко")
     await handle_text(second, llm, settings, bot)
     assert llm.chat.await_count == 2
-    second.answer.assert_awaited_once_with("хуёлоко")
+    second.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
 
 async def test_group_cooldown_is_per_chat(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -589,7 +665,9 @@ async def test_settings_hundred_enables_group_replies(
     await handle_text(message, llm, settings, bot)
 
     llm.chat.assert_awaited_once_with("молоко")
-    message.answer.assert_awaited_once_with("хуёлоко")
+    message.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
 
 async def test_settings_override_applies_only_to_its_chat(
@@ -799,7 +877,9 @@ async def test_mute_does_not_affect_other_chats(monkeypatch: pytest.MonkeyPatch)
     await handle_text(message, llm, settings, bot)
 
     llm.chat.assert_awaited_once_with("молоко")
-    message.answer.assert_awaited_once_with("хуёлоко")
+    message.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
 
 async def test_mute_expires_automatically(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -822,5 +902,7 @@ async def test_mute_expires_automatically(monkeypatch: pytest.MonkeyPatch) -> No
     await handle_text(after, llm, settings, bot)
 
     llm.chat.assert_awaited_once_with("молоко")
-    after.answer.assert_awaited_once_with("хуёлоко")
+    after.answer.assert_awaited_once_with(
+        "хуёлоко", reply_parameters=quote_reply("молоко")
+    )
 
