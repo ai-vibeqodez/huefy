@@ -21,6 +21,7 @@ from huefy_bot.handlers import (
     SETTINGS_SET_TEXT,
     SETTINGS_USAGE_TEXT,
     START_TEXT,
+    TELEGRAM_MAX_TEXT,
     UNMUTE_PRIVATE_TEXT,
     UNMUTE_TEXT,
     chat_settings,
@@ -95,7 +96,7 @@ async def test_handle_text_falls_back_to_local_huefy() -> None:
 
     await handle_text(message, llm)
 
-    message.answer.assert_awaited_once_with("хуицца")
+    message.answer.assert_awaited_once_with("хуюсная")
 
 
 async def test_handle_text_ignores_empty_text() -> None:
@@ -287,8 +288,66 @@ async def test_group_quote_reply_from_local_fallback() -> None:
     await handle_text(message, llm, settings, make_bot(bot_id=42))
 
     message.answer.assert_awaited_once_with(
-        "хуицца", reply_parameters=quote_reply("пицца")
+        "хуюсная", reply_parameters=quote_reply("вкусная")
     )
+
+
+async def test_local_fallback_uses_longest_word_not_last() -> None:
+    # Последнее слово «очень» — наречие, не «сочное»; самое длинное — «вкусная».
+    message = make_group_message("вкусная горячая пицца очень", reply_to_user_id=42)
+    llm = MagicMock(spec=LLMClient)
+    llm.chat = AsyncMock(side_effect=LLMError("down"))
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_awaited_once_with(
+        "хуюсная", reply_parameters=quote_reply("вкусная")
+    )
+    # Убеждаемся, что хвостовое «очень» не превратилось в «хуёчень».
+    sent = message.answer.await_args.args[0]
+    assert sent != "хуёчень"
+
+
+async def test_handle_text_truncates_long_answer() -> None:
+    long_answer = "а" * 5000
+    message = make_group_message("молоко", chat_type="private")
+    llm = make_llm(long_answer)
+    settings = make_settings()
+
+    await handle_text(message, llm, settings, make_bot())
+
+    sent = message.answer.await_args.args[0]
+    assert len(sent) == TELEGRAM_MAX_TEXT
+    assert sent == long_answer[:TELEGRAM_MAX_TEXT]
+
+
+async def test_group_quote_matches_only_sent_truncated_text() -> None:
+    # Совпадающее слово «хуицца» находится за пределами лимита и не отправится,
+    # поэтому цитату подобрать нельзя — откатываемся к обычному reply.
+    long_answer = "a" * 5000 + " хуицца"
+    message = make_group_message("вкусная горячая пицца", reply_to_user_id=42)
+    llm = make_llm(long_answer)
+    settings = make_settings(group_reply_prob=0.0, group_cooldown_sec=10_000)
+
+    await handle_text(message, llm, settings, make_bot(bot_id=42))
+
+    message.answer.assert_not_awaited()
+    message.reply.assert_awaited_once_with(long_answer[:TELEGRAM_MAX_TEXT])
+
+
+async def test_send_error_is_logged_not_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    message = make_group_message("молоко", chat_type="private")
+    message.answer = AsyncMock(side_effect=OSError("network down"))
+    llm = make_llm("хуёлоко")
+    settings = make_settings()
+
+    with caplog.at_level("ERROR", logger="huefy_bot.handlers"):
+        await handle_text(message, llm, settings, make_bot())
+
+    assert any("Не удалось отправить ответ" in record.message for record in caplog.records)
 
 
 async def test_group_falls_back_to_plain_reply_without_substring_match() -> None:
