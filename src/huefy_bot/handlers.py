@@ -10,6 +10,7 @@ from functools import lru_cache
 from typing import Final
 
 from aiogram import Bot, F, Router
+from aiogram.enums import ChatAction
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, ReplyParameters
@@ -303,8 +304,14 @@ async def _direct_address(message: Message, bot: Bot | None, text: str) -> tuple
     return direct, text
 
 
+def _cooldown_allows(message: Message, cooldown_sec: int) -> bool:
+    """Возвращает True, если с прошлого ответа в этом чате прошло достаточно времени."""
+    previous = last_reply_at.get(message.chat.id)
+    return previous is None or time.monotonic() - previous >= cooldown_sec
+
+
 def _should_answer_in_group(message: Message, text: str, settings: ChatSettings) -> bool:
-    """Применяет базовые фильтры, морфологический отбор, кулдаун и вероятность."""
+    """Применяет базовые фильтры, морфологический отбор и вероятность."""
     if len(text) < settings.group_min_text_len or len(text) > settings.group_max_text_len:
         return False
 
@@ -315,16 +322,9 @@ def _should_answer_in_group(message: Message, text: str, settings: ChatSettings)
     if not has_juicy_word(text, min_word_len=settings.group_min_word_len):
         return False
 
-    chat_id = message.chat.id
-    now = time.monotonic()
-    previous = last_reply_at.get(chat_id)
-    if previous is not None and now - previous < settings.group_cooldown_sec:
-        return False
-
     if random.random() >= settings.group_reply_prob:
         return False
 
-    last_reply_at[chat_id] = now
     return True
 
 
@@ -461,8 +461,26 @@ async def handle_text(
             return
         direct, text = await _direct_address(message, bot, text)
         chat_config = get_chat_settings(message.chat.id, settings)
-        if not direct and not _should_answer_in_group(message, text, chat_config):
+        if not direct:
+            if not _cooldown_allows(message, chat_config.group_cooldown_sec):
+                return
+            if not _should_answer_in_group(message, text, chat_config):
+                return
+            last_reply_at[message.chat.id] = time.monotonic()
+    elif settings.private_cooldown_sec > 0:
+        if not _cooldown_allows(message, settings.private_cooldown_sec):
             return
+        last_reply_at[message.chat.id] = time.monotonic()
+
+    if bot is not None:
+        try:
+            await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
+        except TelegramAPIError:
+            logger.warning(
+                "Не удалось отправить статус «печатает» в чат %s",
+                message.chat.id,
+                exc_info=True,
+            )
 
     try:
         answer = await llm.chat(text)
