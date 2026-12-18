@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram import Bot
+from aiogram.enums import ChatAction
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Chat, Message, ReplyParameters, User
 
@@ -220,6 +221,48 @@ async def test_private_chat_answers_ignoring_group_filters(
 
     llm.chat.assert_awaited_once_with("ок")
     message.answer.assert_awaited_once_with("хуёк")
+
+
+async def test_private_cooldown_limits_burst(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    settings = make_settings(private_cooldown_sec=60)
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    for _ in range(10):
+        await handle_text(
+            make_group_message("молоко", chat_type="private"), llm, settings, bot
+        )
+
+    assert llm.chat.await_count == 1
+
+
+async def test_private_zero_cooldown_allows_repeated_replies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("huefy_bot.handlers.time.monotonic", lambda: 100.0)
+    settings = make_settings()
+    bot = make_bot()
+    llm = make_llm("хуёлоко")
+
+    for _ in range(10):
+        await handle_text(
+            make_group_message("молоко", chat_type="private"), llm, settings, bot
+        )
+
+    assert llm.chat.await_count == 10
+
+
+async def test_handle_text_sends_typing_action() -> None:
+    message = make_group_message("молоко", chat_type="private")
+    llm = make_llm("хуёлоко")
+    bot = make_bot()
+
+    await handle_text(message, llm, make_settings(), bot)
+
+    bot.send_chat_action.assert_awaited_once_with(
+        message.chat.id, ChatAction.TYPING
+    )
 
 
 async def test_group_reply_to_bot_answers_directly_even_with_zero_probability() -> None:

@@ -48,6 +48,7 @@ async def test_chat_sends_openai_request_and_returns_content() -> None:
         "model": "huefy-test",
         "messages": [{"role": "user", "content": "пицца"}],
         "temperature": 0.0,
+        "max_tokens": 48,
     }
 
 

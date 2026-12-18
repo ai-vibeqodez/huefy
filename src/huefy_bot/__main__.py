@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
 
 from huefy_bot.config import BotSettings
 from huefy_bot.handlers import router
@@ -22,6 +23,15 @@ async def run() -> None:
     dispatcher.include_router(router)
 
     try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Приветствие"),
+                BotCommand(command="help", description="Справка"),
+                BotCommand(command="settings", description="Настройки группы"),
+                BotCommand(command="mute", description="Усыпить бота в группе"),
+                BotCommand(command="unmute", description="Снять мут"),
+            ]
+        )
         await dispatcher.start_polling(bot, llm=llm, settings=settings)
     finally:
         await llm.aclose()

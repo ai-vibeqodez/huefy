@@ -58,6 +58,7 @@ class LLMClient:
             "model": self._model,
             "messages": [{"role": "user", "content": text}],
             "temperature": 0.0,
+            "max_tokens": 48,
         }
 
         try:
