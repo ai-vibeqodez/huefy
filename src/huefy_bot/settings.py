@@ -396,11 +396,13 @@ def load_state(
     active_last_reply_at: dict[int, float] = {}
     for chat_id, replied_at in loaded_last_reply_at.items():
         chat_override = loaded_chat_settings.get(chat_id)
-        cooldown = (
-            chat_override.group_cooldown_sec
-            if chat_override is not None
-            else defaults_obj.group_cooldown_sec
-        )
+        if chat_override is not None:
+            cooldown = chat_override.group_cooldown_sec
+        elif chat_id >= 0:
+            # В Telegram личные чаты имеют положительный chat_id, группы — отрицательный.
+            cooldown = defaults_obj.private_cooldown_sec
+        else:
+            cooldown = defaults_obj.group_cooldown_sec
         if replied_at > now or now - replied_at < cooldown:
             active_last_reply_at[chat_id] = replied_at
 
@@ -411,6 +413,12 @@ def load_state(
     handlers.muted_until.update(active_muted_until)
     handlers.last_reply_at.clear()
     handlers.last_reply_at.update(active_last_reply_at)
+
+    if (
+        len(active_muted_until) != len(loaded_muted_until)
+        or len(active_last_reply_at) != len(loaded_last_reply_at)
+    ):
+        save_state()
 
 
 def save_state(path: str | Path | None = None) -> None:

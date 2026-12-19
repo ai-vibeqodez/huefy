@@ -211,3 +211,98 @@ async def test_mute_survives_restart_for_regular_messages(
 
     await handle_text(message, llm, make_settings(group_cooldown_sec=0), MagicMock())
     llm.chat.assert_not_awaited()
+
+
+def test_load_uses_private_cooldown_for_positive_chat_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    path = tmp_path / "state.json"
+    now = 4_000_000.0
+    monkeypatch.setattr("time.time", lambda: now)
+    settings = make_settings(group_cooldown_sec=10, private_cooldown_sec=300)
+    handlers_module.last_reply_at[123] = now - 100
+    handlers_module.last_reply_at[-100] = now - 100
+    save_state(path)
+
+    handlers_module.last_reply_at.clear()
+    load_state(path, settings)
+
+    assert handlers_module.last_reply_at == {123: now - 100}
+    assert -100 not in handlers_module.last_reply_at
+
+
+def test_load_rewrites_file_after_pruning_expired_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state.json"
+    now = 5_000_000.0
+    monkeypatch.setattr("time.time", lambda: now)
+    muted_until[-100] = now - 1
+    save_state(path)
+    muted_until.clear()
+
+    load_state(path, make_settings())
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["muted_until"] == {}
+
+
+async def test_unmute_persists_after_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    now = 6_000_000.0
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now)
+    message = MagicMock(spec=Message)
+    message.text = "/unmute"
+    message.chat = MagicMock(id=-100, type="group")
+    message.from_user = MagicMock(id=1)
+    message.answer = AsyncMock()
+    bot = MagicMock()
+    bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
+    muted_until[-100] = now + 3600
+    save_state()
+
+    await handlers_module.cmd_unmute(message, bot)
+    muted_until.clear()
+    load_state()
+
+    assert muted_until == {}
+
+
+async def test_handle_text_persists_and_restores_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    now = [7_000_000.0]
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now[0])
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    settings = make_settings(group_reply_prob=1.0, group_cooldown_sec=60)
+    llm = MagicMock()
+    llm.chat = AsyncMock(return_value="хуёлоко")
+    message = MagicMock(spec=Message)
+    message.text = "молоко"
+    message.message_id = 1
+    message.chat = MagicMock(id=-100, type="group")
+    message.answer = AsyncMock()
+    message.reply = AsyncMock()
+
+    await handle_text(message, llm, settings)
+    assert handlers_module.last_reply_at[-100] == now[0]
+
+    handlers_module.last_reply_at.clear()
+    load_state(defaults=settings)
+    assert handlers_module.last_reply_at[-100] == now[0]
+
+    now[0] = 7_000_030.0
+    blocked = MagicMock(spec=Message)
+    blocked.text = "молоко"
+    blocked.chat = MagicMock(id=-100, type="group")
+    blocked.answer = AsyncMock()
+    blocked.reply = AsyncMock()
+    await handle_text(blocked, llm, settings)
+    assert llm.chat.await_count == 1

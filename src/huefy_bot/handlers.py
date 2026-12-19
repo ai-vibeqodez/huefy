@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 import re
@@ -470,12 +471,12 @@ async def handle_text(
             if not _should_answer_in_group(message, text, chat_config):
                 return
             last_reply_at[message.chat.id] = time.time()
-            save_state()
+            await asyncio.to_thread(save_state)
     elif settings.private_cooldown_sec > 0:
         if not _cooldown_allows(message, settings.private_cooldown_sec):
             return
         last_reply_at[message.chat.id] = time.time()
-        save_state()
+        await asyncio.to_thread(save_state)
 
     if bot is not None:
         try:
