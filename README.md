@@ -133,6 +133,7 @@ uv run --no-sync huefy-bot
 | `LLM_BASE_URL` | `http://llama-server:8080/v1` | База OpenAI-совместимого API |
 | `LLM_API_KEY` | пусто | Bearer-токен (llama-server можно запускать без него) |
 | `LLM_MODEL` | `huefy` | Имя модели в запросе |
+| `STATE_PATH` | `outputs/state.json` | JSON-файл состояния бота (настройки чатов, мут, кулдаун) |
 | `GROUP_REPLY_PROB` | `0.15` | Вероятность ответа на подходящее сообщение в группе (0.0..1.0) |
 | `GROUP_COOLDOWN_SEC` | `60` | Минимальная пауза между ответами бота в одном групповом чате, секунд |
 | `GROUP_MIN_TEXT_LEN` | `5` | Минимальная длина сообщения в группе |

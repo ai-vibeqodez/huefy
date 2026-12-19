@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -99,6 +102,11 @@ chat_settings: dict[int, ChatSettings] = {}
 # Файл, в который сохраняется runtime-состояние (настройки, мут, кулдаун).
 state_path: Path = Path(DEFAULT_STATE_PATH)
 
+# Блокировка состояния защищает словари от чтения во время изменения, а
+# _write_lock сериализует запись файла и порядок снимков.
+state_lock = threading.RLock()
+_write_lock = threading.Lock()
+
 
 def _default_bot_settings() -> BotSettings:
     """Настройки с дефолтами на случай вызова без контекста ``BotSettings``."""
@@ -118,10 +126,12 @@ def get_chat_settings(chat_id: int, defaults: BotSettings | None = None) -> Chat
     return ChatSettings.from_bot_settings(defaults)
 
 
-def reset_chat_settings(chat_id: int) -> None:
+def reset_chat_settings(chat_id: int, *, persist: bool = True) -> None:
     """Удаляет переопределения чата, возвращая настройки к дефолтам."""
-    chat_settings.pop(chat_id, None)
-    save_state()
+    with state_lock:
+        chat_settings.pop(chat_id, None)
+    if persist:
+        save_state()
 
 
 def resolve_setting_key(key: str) -> str:
@@ -201,14 +211,18 @@ def update_chat_setting(
     key: str,
     raw_value: str,
     defaults: BotSettings | None = None,
+    *,
+    persist: bool = True,
 ) -> ChatSettings:
     """Меняет одну настройку чата и возвращает новое состояние."""
     canonical, value = parse_setting_value(key, raw_value)
     current = get_chat_settings(chat_id, defaults)
     candidate = replace(current, **{canonical: value})  # type: ignore[arg-type]
     validate_chat_settings(candidate)
-    chat_settings[chat_id] = candidate
-    save_state()
+    with state_lock:
+        chat_settings[chat_id] = candidate
+    if persist:
+        save_state()
     return candidate
 
 
@@ -256,7 +270,11 @@ def _parse_chat_id(raw: object) -> int:
 def _parse_timestamp(raw: object) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         _fail_state(f"некорректная метка времени: {raw!r}")
-    value = float(raw)
+    try:
+        value = float(raw)
+    except (OverflowError, TypeError, ValueError) as exc:
+        detail = f"некорректная метка времени: {raw!r}"
+        raise StateError(detail) from exc
     if not math.isfinite(value):
         _fail_state(f"некорректная метка времени: {raw!r}")
     return value
@@ -274,7 +292,11 @@ def _chat_settings_from_dict(raw: object) -> ChatSettings:
         if key == "group_reply_prob":
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 _fail_state(f"некорректное значение {key}: {value!r}")
-            probability = float(value)
+            try:
+                probability = float(value)
+            except (OverflowError, TypeError, ValueError) as exc:
+                detail = f"некорректное значение {key}: {value!r}"
+                raise StateError(detail) from exc
             if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
                 _fail_state(f"некорректное значение {key}: {value!r}")
             values[key] = probability
@@ -334,9 +356,10 @@ def _parse_state_content(
 
 def _clear_state() -> None:
     handlers = _handlers_state()
-    handlers.chat_settings.clear()
-    handlers.muted_until.clear()
-    handlers.last_reply_at.clear()
+    with state_lock:
+        handlers.chat_settings.clear()
+        handlers.muted_until.clear()
+        handlers.last_reply_at.clear()
 
 
 def load_state(
@@ -363,6 +386,7 @@ def load_state(
             exc,
         )
         _clear_state()
+        save_state()
         return
     except OSError as exc:
         logger.warning(
@@ -371,19 +395,21 @@ def load_state(
             exc,
         )
         _clear_state()
+        save_state()
         return
 
     try:
         loaded_chat_settings, loaded_muted_until, loaded_last_reply_at = (
             _parse_state_content(content)
         )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         logger.warning(
             "Не удалось разобрать состояние из %s: %s. Использую значения по умолчанию.",
             target,
             exc,
         )
         _clear_state()
+        save_state()
         return
 
     now = time.time()
@@ -407,12 +433,13 @@ def load_state(
             active_last_reply_at[chat_id] = replied_at
 
     handlers = _handlers_state()
-    handlers.chat_settings.clear()
-    handlers.chat_settings.update(loaded_chat_settings)
-    handlers.muted_until.clear()
-    handlers.muted_until.update(active_muted_until)
-    handlers.last_reply_at.clear()
-    handlers.last_reply_at.update(active_last_reply_at)
+    with state_lock:
+        handlers.chat_settings.clear()
+        handlers.chat_settings.update(loaded_chat_settings)
+        handlers.muted_until.clear()
+        handlers.muted_until.update(active_muted_until)
+        handlers.last_reply_at.clear()
+        handlers.last_reply_at.update(active_last_reply_at)
 
     if (
         len(active_muted_until) != len(loaded_muted_until)
@@ -421,31 +448,54 @@ def load_state(
         save_state()
 
 
-def save_state(path: str | Path | None = None) -> None:
-    """Атомарно сохраняет настройки чатов, мут и кулдаун в JSON-файл состояния."""
-    target = _resolve_state_path(path)
+def _snapshot_payload() -> dict[str, object]:
+    """Снимает согласованный снимок словарей состояния для сериализации."""
     handlers = _handlers_state()
-    payload = {
-        "version": STATE_VERSION,
-        "chat_settings": {
-            str(chat_id): settings.as_dict()
-            for chat_id, settings in handlers.chat_settings.items()
-        },
-        "muted_until": {
-            str(chat_id): until for chat_id, until in handlers.muted_until.items()
-        },
-        "last_reply_at": {
-            str(chat_id): replied_at
-            for chat_id, replied_at in handlers.last_reply_at.items()
-        },
-    }
+    with state_lock:
+        return {
+            "version": STATE_VERSION,
+            "chat_settings": {
+                str(chat_id): settings.as_dict()
+                for chat_id, settings in handlers.chat_settings.items()
+            },
+            "muted_until": {
+                str(chat_id): until for chat_id, until in handlers.muted_until.items()
+            },
+            "last_reply_at": {
+                str(chat_id): replied_at
+                for chat_id, replied_at in handlers.last_reply_at.items()
+            },
+        }
+
+
+def _write_payload(target: Path, payload: dict[str, object]) -> None:
+    """Пишет снимок через уникальный временный файл и атомарно заменяет цель."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=target.parent,
+    )
+    temporary = Path(temporary_name)
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(f"{target.name}.tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-        temporary.replace(target)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def save_state(path: str | Path | None = None) -> None:
+    """Атомарно сохраняет настройки чатов, мут и кулдаун в JSON-файл состояния.
+
+    Записи сериализуются блокировкой, а каждый вызов использует уникальный
+    временный файл, поэтому конкурентные сохранения не затирают друг друга.
+    """
+    target = _resolve_state_path(path)
+    try:
+        with _write_lock:
+            payload = _snapshot_payload()
+            _write_payload(target, payload)
     except OSError as exc:
         logger.warning("Не удалось сохранить состояние в %s: %s", target, exc)

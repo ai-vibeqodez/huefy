@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -21,6 +22,7 @@ from huefy_bot.settings import (
     chat_settings,
     load_state,
     save_state,
+    state_lock,
 )
 
 
@@ -306,3 +308,104 @@ async def test_handle_text_persists_and_restores_cooldown(
     blocked.reply = AsyncMock()
     await handle_text(blocked, llm, settings)
     assert llm.chat.await_count == 1
+
+
+def test_load_overflows_from_huge_numbers_fall_back_to_defaults(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    huge = 10**400
+    path = tmp_path / "state.json"
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "chat_settings": {},
+            "muted_until": {"-100": huge},
+            "last_reply_at": {},
+        }),
+        encoding="utf-8",
+    )
+    chat_settings[-100] = ChatSettings()
+    muted_until[-100] = time.time() + 60
+
+    with caplog.at_level("WARNING", logger="huefy_bot.settings"):
+        load_state(path)
+
+    assert chat_settings == {}
+    assert muted_until == {}
+    assert any("Не удалось разобрать" in record.message for record in caplog.records)
+
+
+def test_load_huge_probability_falls_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "chat_settings": {
+                "-100": {
+                    "group_reply_prob": 10**400,
+                    "group_cooldown_sec": 60,
+                    "group_min_text_len": 5,
+                    "group_max_text_len": 120,
+                    "group_min_word_len": 6,
+                }
+            },
+            "muted_until": {},
+            "last_reply_at": {},
+        }),
+        encoding="utf-8",
+    )
+
+    load_state(path)
+
+    assert chat_settings == {}
+
+
+def test_load_deeply_nested_json_falls_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text("[" * 10000 + "]" * 10000, encoding="utf-8")
+
+    load_state(path)
+
+    assert chat_settings == {}
+    assert muted_until == {}
+
+
+def test_load_rewrites_corrupted_file_with_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text("{broken", encoding="utf-8")
+
+    load_state(path)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved == {
+        "version": 1,
+        "chat_settings": {},
+        "muted_until": {},
+        "last_reply_at": {},
+    }
+
+
+def test_concurrent_saves_do_not_corrupt_or_lose_file(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    errors: list[BaseException] = []
+
+    def worker(chat_id: int) -> None:
+        try:
+            for _ in range(20):
+                with state_lock:
+                    chat_settings[chat_id] = ChatSettings(group_reply_prob=1.0)
+                save_state(path)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(-100 - i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert len(payload["chat_settings"]) == 8
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert list(tmp_path.glob(".*.tmp")) == []
