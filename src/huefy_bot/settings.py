@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import math
+import time
 from dataclasses import asdict, dataclass, replace
-from typing import Final
+from pathlib import Path
+from types import ModuleType
+from typing import Final, NoReturn
 
 from pydantic import SecretStr
 
 from huefy_bot.config import BotSettings
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_STATE_PATH: Final[str] = "outputs/state.json"
+STATE_VERSION: Final[int] = 1
 
 # Короткие псевдонимы для удобства; chance сохраняет старую семантику процентов.
 _KEY_ALIASES: Final[dict[str, str]] = {
@@ -86,6 +96,9 @@ SETTING_KEYS: Final[tuple[str, ...]] = tuple(ChatSettings.__dataclass_fields__)
 # Переопределения настроек по chat_id. Отсутствие записи означает дефолты BotSettings.
 chat_settings: dict[int, ChatSettings] = {}
 
+# Файл, в который сохраняется runtime-состояние (настройки, мут, кулдаун).
+state_path: Path = Path(DEFAULT_STATE_PATH)
+
 
 def _default_bot_settings() -> BotSettings:
     """Настройки с дефолтами на случай вызова без контекста ``BotSettings``."""
@@ -108,6 +121,7 @@ def get_chat_settings(chat_id: int, defaults: BotSettings | None = None) -> Chat
 def reset_chat_settings(chat_id: int) -> None:
     """Удаляет переопределения чата, возвращая настройки к дефолтам."""
     chat_settings.pop(chat_id, None)
+    save_state()
 
 
 def resolve_setting_key(key: str) -> str:
@@ -194,8 +208,236 @@ def update_chat_setting(
     candidate = replace(current, **{canonical: value})  # type: ignore[arg-type]
     validate_chat_settings(candidate)
     chat_settings[chat_id] = candidate
+    save_state()
     return candidate
 
 
 # Псевдоним для читаемости в хендлерах и тестах.
 set_chat_setting = update_chat_setting
+
+
+
+class StateError(ValueError):
+    """Ошибка разбора файла состояния."""
+
+
+def _fail_state(detail: str) -> NoReturn:
+    """Поднимает ошибку разбора состояния (сообщение формируется на месте)."""
+    raise StateError(detail)
+
+
+def _resolve_state_path(path: str | Path | None) -> Path:
+    """Возвращает путь к файлу состояния и запоминает его для будущих сохранений."""
+    global state_path
+    if path is not None:
+        state_path = Path(path)
+    elif not isinstance(state_path, Path):
+        state_path = Path(state_path)
+    return state_path
+
+
+def _handlers_state() -> ModuleType:
+    """Лениво импортирует словари состояния из ``handlers`` (избегая цикла импортов)."""
+    from huefy_bot import handlers
+
+    return handlers
+
+
+def _parse_chat_id(raw: object) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        _fail_state(f"некорректный chat_id: {raw!r}")
+    try:
+        return int(raw)
+    except ValueError as exc:
+        detail = f"некорректный chat_id: {raw!r}"
+        raise StateError(detail) from exc
+
+
+def _parse_timestamp(raw: object) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        _fail_state(f"некорректная метка времени: {raw!r}")
+    value = float(raw)
+    if not math.isfinite(value):
+        _fail_state(f"некорректная метка времени: {raw!r}")
+    return value
+
+
+def _chat_settings_from_dict(raw: object) -> ChatSettings:
+    """Разбирает и валидирует одну запись ``chat_settings`` из файла состояния."""
+    if not isinstance(raw, dict):
+        _fail_state("ожидался объект настроек чата")
+    values: dict[str, float | int] = {}
+    for key in SETTING_KEYS:
+        if key not in raw:
+            _fail_state(f"нет ключа {key}")
+        value = raw[key]
+        if key == "group_reply_prob":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                _fail_state(f"некорректное значение {key}: {value!r}")
+            probability = float(value)
+            if not math.isfinite(probability) or not 0.0 <= probability <= 1.0:
+                _fail_state(f"некорректное значение {key}: {value!r}")
+            values[key] = probability
+        else:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                _fail_state(f"некорректное значение {key}: {value!r}")
+            values[key] = value
+    settings = ChatSettings(**values)  # type: ignore[arg-type]
+    try:
+        validate_chat_settings(settings)
+    except SettingsError as exc:
+        detail = str(exc)
+        raise StateError(detail) from exc
+    return settings
+
+
+def _timestamps_from_dict(raw: object) -> dict[int, float]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        _fail_state("ожидался объект с метками времени")
+    return {
+        _parse_chat_id(chat_id): _parse_timestamp(value)
+        for chat_id, value in raw.items()
+    }
+
+
+def _defaults_for_pruning(defaults: BotSettings | None) -> BotSettings:
+    if defaults is not None:
+        return defaults
+    return _default_bot_settings()
+
+
+def _parse_state_content(
+    content: str,
+) -> tuple[dict[int, ChatSettings], dict[int, float], dict[int, float]]:
+    payload = json.loads(content)
+    if not isinstance(payload, dict):
+        _fail_state("верхний уровень должен быть объектом")
+    if not {"chat_settings", "muted_until", "last_reply_at"} & payload.keys():
+        _fail_state("неизвестный формат файла состояния")
+    version = payload.get("version", STATE_VERSION)
+    if version != STATE_VERSION:
+        _fail_state(f"неподдерживаемая версия состояния: {version!r}")
+
+    raw_chat_settings = payload.get("chat_settings", {})
+    if not isinstance(raw_chat_settings, dict):
+        _fail_state("chat_settings должен быть объектом")
+    loaded_chat_settings = {
+        _parse_chat_id(chat_id): _chat_settings_from_dict(value)
+        for chat_id, value in raw_chat_settings.items()
+    }
+    loaded_muted_until = _timestamps_from_dict(payload.get("muted_until", {}))
+    loaded_last_reply_at = _timestamps_from_dict(payload.get("last_reply_at", {}))
+    return loaded_chat_settings, loaded_muted_until, loaded_last_reply_at
+
+
+def _clear_state() -> None:
+    handlers = _handlers_state()
+    handlers.chat_settings.clear()
+    handlers.muted_until.clear()
+    handlers.last_reply_at.clear()
+
+
+def load_state(
+    path: str | Path | None = None,
+    defaults: BotSettings | None = None,
+) -> None:
+    """Загружает настройки чатов, мут и кулдаун из JSON-файла состояния.
+
+    Отсутствующий файл означает старт с дефолтами. Повреждённый или чужой файл
+    не роняет бота: состояние сбрасывается к дефолтам с предупреждением в лог.
+    Просроченные записи о муте и кулдауне при загрузке отбрасываются.
+    """
+    target = _resolve_state_path(path)
+
+    try:
+        content = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        _clear_state()
+        return
+    except UnicodeDecodeError as exc:
+        logger.warning(
+            "Не удалось разобрать состояние из %s: %s. Использую значения по умолчанию.",
+            target,
+            exc,
+        )
+        _clear_state()
+        return
+    except OSError as exc:
+        logger.warning(
+            "Не удалось прочитать состояние из %s: %s. Использую значения по умолчанию.",
+            target,
+            exc,
+        )
+        _clear_state()
+        return
+
+    try:
+        loaded_chat_settings, loaded_muted_until, loaded_last_reply_at = (
+            _parse_state_content(content)
+        )
+    except (ValueError, TypeError) as exc:
+        logger.warning(
+            "Не удалось разобрать состояние из %s: %s. Использую значения по умолчанию.",
+            target,
+            exc,
+        )
+        _clear_state()
+        return
+
+    now = time.time()
+    defaults_obj = _defaults_for_pruning(defaults)
+    active_muted_until = {
+        chat_id: until
+        for chat_id, until in loaded_muted_until.items()
+        if until > now
+    }
+    active_last_reply_at: dict[int, float] = {}
+    for chat_id, replied_at in loaded_last_reply_at.items():
+        chat_override = loaded_chat_settings.get(chat_id)
+        cooldown = (
+            chat_override.group_cooldown_sec
+            if chat_override is not None
+            else defaults_obj.group_cooldown_sec
+        )
+        if replied_at > now or now - replied_at < cooldown:
+            active_last_reply_at[chat_id] = replied_at
+
+    handlers = _handlers_state()
+    handlers.chat_settings.clear()
+    handlers.chat_settings.update(loaded_chat_settings)
+    handlers.muted_until.clear()
+    handlers.muted_until.update(active_muted_until)
+    handlers.last_reply_at.clear()
+    handlers.last_reply_at.update(active_last_reply_at)
+
+
+def save_state(path: str | Path | None = None) -> None:
+    """Атомарно сохраняет настройки чатов, мут и кулдаун в JSON-файл состояния."""
+    target = _resolve_state_path(path)
+    handlers = _handlers_state()
+    payload = {
+        "version": STATE_VERSION,
+        "chat_settings": {
+            str(chat_id): settings.as_dict()
+            for chat_id, settings in handlers.chat_settings.items()
+        },
+        "muted_until": {
+            str(chat_id): until for chat_id, until in handlers.muted_until.items()
+        },
+        "last_reply_at": {
+            str(chat_id): replied_at
+            for chat_id, replied_at in handlers.last_reply_at.items()
+        },
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f"{target.name}.tmp")
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        temporary.replace(target)
+    except OSError as exc:
+        logger.warning("Не удалось сохранить состояние в %s: %s", target, exc)

@@ -1,0 +1,213 @@
+"""Тесты персистентности состояния huefy_bot."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram.types import Message
+
+from huefy_bot.config import BotSettings
+from huefy_bot.handlers import (
+    cmd_settings,
+    handle_text,
+    muted_until,
+)
+from huefy_bot.settings import (
+    ChatSettings,
+    chat_settings,
+    load_state,
+    save_state,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import huefy_bot.handlers as handlers_module
+    import huefy_bot.settings as settings_module
+
+    monkeypatch.setattr(settings_module, "state_path", tmp_path / "state.json")
+    chat_settings.clear()
+    handlers_module.muted_until.clear()
+    handlers_module.last_reply_at.clear()
+
+
+def make_settings(**overrides: object) -> BotSettings:
+    values: dict[str, object] = {
+        "bot_token": "123:abc",
+        "group_reply_prob": 1.0,
+        "group_cooldown_sec": 60,
+        "group_min_text_len": 5,
+        "group_max_text_len": 120,
+        "group_min_word_len": 6,
+    }
+    values.update(overrides)
+    return BotSettings(_env_file=None, **values)  # type: ignore[arg-type]
+
+
+def test_state_path_default() -> None:
+    settings = BotSettings(_env_file=None, bot_token="123:abc")  # type: ignore[call-arg]
+    assert settings.state_path == "outputs/state.json"
+
+
+def test_save_then_load_restores_chat_settings_and_mute(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "state.json"
+    now = time.time()
+    override = ChatSettings(
+        group_reply_prob=0.5,
+        group_cooldown_sec=30,
+        group_min_text_len=5,
+        group_max_text_len=120,
+        group_min_word_len=6,
+    )
+    chat_settings[-100] = override
+    muted_until[-100] = now + 3600
+
+    save_state(path)
+    chat_settings.clear()
+    muted_until.clear()
+    load_state(path, make_settings())
+
+    assert chat_settings == {-100: override}
+    assert muted_until == {-100: pytest.approx(now + 3600)}
+
+
+def test_load_drops_expired_mute_and_last_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    path = tmp_path / "state.json"
+    now = 1_000_000.0
+    monkeypatch.setattr("time.time", lambda: now)
+    chat_settings[-100] = ChatSettings(group_cooldown_sec=60)
+    handlers_module.last_reply_at[-100] = now - 10
+    handlers_module.last_reply_at[-200] = now - 1000
+    muted_until[-100] = now - 1
+    muted_until[-200] = now + 60
+    save_state(path)
+
+    chat_settings.clear()
+    muted_until.clear()
+    handlers_module.last_reply_at.clear()
+    load_state(path)
+
+    assert muted_until == {-200: now + 60}
+    assert handlers_module.last_reply_at == {-100: now - 10}
+
+
+def test_load_missing_file_uses_defaults(tmp_path: Path) -> None:
+    chat_settings[-100] = ChatSettings()
+    muted_until[-100] = time.time() + 60
+
+    load_state(tmp_path / "missing.json")
+
+    assert chat_settings == {}
+    assert muted_until == {}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{broken json",
+        "[]",
+        json.dumps({"foo": "bar"}),
+        json.dumps({"version": 999, "chat_settings": {}}),
+        json.dumps({
+            "version": 1,
+            "chat_settings": {"-100": {"group_reply_prob": 2.0}},
+        }),
+    ],
+)
+def test_load_corrupted_or_foreign_file_falls_back_to_defaults(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: str
+) -> None:
+    path = tmp_path / "state.json"
+    path.write_text(content, encoding="utf-8")
+    chat_settings[-100] = ChatSettings()
+    muted_until[-100] = time.time() + 60
+
+    with caplog.at_level("WARNING", logger="huefy_bot.settings"):
+        load_state(path)
+
+    assert chat_settings == {}
+    assert muted_until == {}
+    assert any("состояние" in record.message for record in caplog.records)
+
+
+async def test_settings_commands_persist_and_reload(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    settings = make_settings(group_reply_prob=0.15)
+    bot = MagicMock()
+    bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
+
+    message = MagicMock(spec=Message)
+    message.text = "/settings group_reply_prob 0.5"
+    message.chat = MagicMock(id=-100, type="group")
+    message.from_user = MagicMock(id=1)
+    message.answer = AsyncMock()
+
+    await cmd_settings(message, settings, bot)
+    chat_settings.clear()
+    load_state(path, settings)
+    assert chat_settings[-100].group_reply_prob == 0.5
+
+    message.text = "/settings reset"
+    await cmd_settings(message, settings, bot)
+    assert chat_settings == {}
+    chat_settings[-999] = ChatSettings()
+    load_state(path, settings)
+    assert chat_settings == {}
+
+
+async def test_mute_persists_with_absolute_wall_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import huefy_bot.handlers as handlers_module
+
+    now = 2_000_000.0
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    handlers_module.muted_until.clear()
+    chat_settings.clear()
+
+    message = MagicMock(spec=Message)
+    message.text = "/mute 1440"
+    message.chat = MagicMock(id=-100, type="group")
+    message.from_user = MagicMock(id=1)
+    message.answer = AsyncMock()
+    bot = MagicMock()
+    bot.get_chat_member = AsyncMock(return_value=MagicMock(status="administrator"))
+
+    await handlers_module.cmd_mute(message, bot)
+    assert muted_until[-100] == now + 1440 * 60
+
+    muted_until.clear()
+    load_state()
+    assert muted_until[-100] == now + 1440 * 60
+
+
+async def test_mute_survives_restart_for_regular_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 3_000_000.0
+    monkeypatch.setattr("huefy_bot.handlers.time.time", lambda: now)
+    monkeypatch.setattr("huefy_bot.handlers.random.random", lambda: 0.0)
+    chat_settings[-100] = ChatSettings(group_reply_prob=1.0, group_cooldown_sec=0)
+    muted_until[-100] = now + 3600
+    save_state()
+    muted_until.clear()
+    load_state()
+
+    message = MagicMock(spec=Message)
+    message.text = "молоко"
+    message.chat = MagicMock(id=-100, type="group")
+    message.answer = AsyncMock()
+    llm = MagicMock()
+    llm.chat = AsyncMock(return_value="хуёлоко")
+
+    await handle_text(message, llm, make_settings(group_cooldown_sec=0), MagicMock())
+    llm.chat.assert_not_awaited()
